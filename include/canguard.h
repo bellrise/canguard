@@ -22,15 +22,14 @@
 # define CANGUARD_FWANTSIGN 0x01 /* Request a signature from the peer. */
 # define CANGUARD_FWITHSIGN 0x10 /* Next frame contains the key signature. */
 
-/* Sent as the first two frames in the handshake.
-   details on the handshake. */
+/* Sent as the first two frames in the handshake. Unfortunately we cannot use
+   bitfields for ver and port, as they are non-portable. */
 struct canguard_keyshare
 {
-        uint8_t ver : 4;  /* Protocol framing format. */
-        uint8_t port : 4; /* Local port to use for peer. */
+        uint8_t ver_port; /* Protocol framing format and local port number. */
         uint8_t flags;    /* One of CANGUARD_F* */
         uint8_t _res[2];
-        uint8_t addr[4];  /* Calling address. */
+        uint32_t addr;    /* Calling address. */
         uint8_t nonce[8]; /* Random value for handshake. */
         uint8_t name[16]; /* Node name. */
         uint8_t pkey[32]; /* Public key component of Curve25519. */
