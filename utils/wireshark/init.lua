@@ -16,6 +16,7 @@ CANGUARD.fields.addr = ProtoField.uint32("canguard.caller", "Caller Address", ba
 CANGUARD.fields.nonce = ProtoField.uint64("canguard.nonce", "Nonce", base.HEX)
 CANGUARD.fields.name = ProtoField.string("canguard.name", "Name", "Text")
 CANGUARD.fields.pkey = ProtoField.bytes("canguard.pkey", "Public Key", base.BIN)
+local can_ext_id = Field.new("can.id")
 
 function CANGUARD.dissector(buffer, pinfo, tree)
     local subtree = tree:add(CANGUARD, buffer())
@@ -29,6 +30,12 @@ function CANGUARD.dissector(buffer, pinfo, tree)
     subtree:add(CANGUARD.fields.name, buffer(16, 16))
     subtree:add(CANGUARD.fields.pkey, buffer(32, 32))
     pinfo.cols.protocol = "CANguard"
+    pinfo.cols.info:set(string.format("Keyshare 0x%x -> 0x%x", buffer(4, 4):le_uint(), can_ext_id().value))
+    local name = buffer(16, 16):string()
+    if name then
+        pinfo.cols.info:append(string.format(" (%s)", name))
+    end
+
 end
 
 can_table = DissectorTable.get("can.extended_id")
