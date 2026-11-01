@@ -1,0 +1,44 @@
+/* Protocol definitions & framing for CANguard
+   Copyright (c) 2026 bellrise */
+
+#ifndef CANGUARD_H
+# define CANGUARD_H 1
+
+# include <stdint.h>
+
+/* This header contains C definitions for the CANguard protocol. When talking
+   about the handshake, side A is the initiator with the first packet and side B
+   is the receiver. */
+
+# define CANGUARD_VER 0
+
+/* Node address block starts from the BASEID, incrementing by 16 per node. This
+   means that every node gets a control port at offset 0, and 15 additional
+   communication ports ending at 0xF. */
+# define CANGUARD_CTRLPORT 0x0
+# define CANGUARD_LASTPORT 0xF
+
+/* Flags for the keyshare frames. */
+# define CANGUARD_FWANTSIGN 0x01 /* Request a signature from the peer. */
+# define CANGUARD_FWITHSIGN 0x10 /* Next frame contains the key signature. */
+
+/* Sent as the first two frames in the handshake.
+   details on the handshake. */
+struct canguard_keyshare
+{
+        uint8_t ver : 4;  /* Protocol framing format. */
+        uint8_t port : 4; /* Local port to use for peer. */
+        uint8_t flags;    /* One of CANGUARD_F* */
+        uint8_t _res[2];
+        uint8_t addr[4];  /* Calling address. */
+        uint8_t nonce[8]; /* Random value for handshake. */
+        uint8_t name[16]; /* Node name. */
+        uint8_t pkey[32]; /* Public key component of Curve25519. */
+};
+
+struct canguard_keysign
+{
+        uint8_t sign[64]; /* Public key ed25519 signature. */
+};
+
+#endif /* CANGUARD_H */

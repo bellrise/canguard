@@ -1,0 +1,3 @@
+*.o
+vcan/vcan
+compile_flags.txt
