@@ -9,6 +9,9 @@ conversation) will be named A, and the peer  for  this  handshake  will  be
 named B. A limitation of CAN-FD are 64-byte frames, meaning  the  handshake
 may take multiple frames to finish.
 
+If the reader assumes some information might be missing or  is  incomplete,
+see the original implementation in https://github.com/bellrise/canguard.
+
 
 1. Definitions
 --------------
@@ -84,7 +87,10 @@ payload may not be interpreted differently.
 frame. It is known that only  25  bits  are  required,  but  4  bytes  were
 selected for ease of use; to reduce the amount of bit manipulation.
 
-[g] 'Node Name' is a 16 byte area for  the  sending  node  to  place  their
+[g] 'Nonce' contains a random 8 byte value used for session key derivation.
+Each side generates their own random nonce using a CRNG.
+
+[h] 'Node Name' is a 16 byte area for  the  sending  node  to  place  their
 device name or preferably the serial number. This is an ASCII string up  to
 16 characters, it can be shortened to any length using  a  null  terminator
 after the last character. This means that a "ABC\0" will be interpreted  as
@@ -92,8 +98,8 @@ a 3-character name. If the node  selects  a  16  character  name,  no  null
 terminator must be used. This is  used  for  the  cryptographic  signature,
 meaning it may not be modified once defined.
 
-[h] 'ECC Public Key' is the public key component of the  unique  Curve25519
-key pair generated for each node.
+[i] 'ECC Public Key' is the public key component of the  unique  Curve25519
+key pair generated for each node, used for X25519.
 
 
 3. Establishing a session
@@ -133,7 +139,7 @@ that node and the respective port. The handshake is as follows::
          .                          .
          .                          .
          All further frames are encrypted
-         using the session key.
+         using the session keys.
 
 [b] If all frames get exchanged correctly, all traffic between BASE_A+X and
 BASE_B+Y are now data packets encrypted with the  session  keys.  The  data
@@ -145,3 +151,43 @@ packets are framed as such::
 
 This frame is then encrypted with the AES-CTR-based stream cipher generated
 based on the session keys.
+
+
+4. Deriving session keys
+------------------------
+
+[a] Session keys are derived from the shared secret  value  from  the  ECDH
+X25519 key exchange, and the public nonce values in such  a  way  that  two
+symetrical encryption keys are the result. Each key is used for a  seperate
+direction: from A to B and B to A.
+
+[b] Used names:
+
+- **dA**: private key component of A
+- **dB**: private key component of B
+- **QA**: public key component of A
+- **QB**: public key component of B
+- **K**: is the shared secret from X25519 exchange
+
+[c] On the initiator side::
+
+    nonce       = A_nonce || B_nonce
+    K           = X25519(dA, QB)
+    send_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-device")
+    recv_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-initiator")
+
+[d] On the client side::
+
+    nonce       = A_nonce || B_nonce
+    K           = X25519(dB, QA)
+    send_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-initiator")
+    recv_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-device")
+
+[e] Where X25519(a, b) returns a shared secret based on both key pairs,  as
+defined in RFC 7748.
+
+[f] Where HKDF-HMAC-Blake2s(key, salt, info) returns  a  256-bit  key.  The
+HKDF function used is defined in RFC 5869, with Blake2s as  the  underlying
+HMAC function defined in RFC 7693. Note that the basic,  non-keyed  version
+of Blake2s is used and the HMAC functionality is provided by  HMAC  defined
+in RFC 2104.
