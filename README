@@ -1,0 +1,6 @@
+CANguard
+========
+
+Encryption protocol and scheme for securing CAN-FD frames. This  repository
+contains the protocol specification and reference implementations,  created
+for my engineer's thesis.

@@ -1,0 +1,9 @@
+blake2s LICENSE
+===============
+
+This library is used for  the  CANguard  reference  implementation  project
+under CC0 1.0 Universal, as  specified  in  the  original  readme  of  this
+project from the creators of BLAKE2. It has been modified to  only  include
+the required files.
+
+Source from: https://github.com/BLAKE2/BLAKE2
