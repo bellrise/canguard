@@ -48,9 +48,9 @@ int hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *key, size_t keylen,
         return 0;
 }
 
-int hkdf_hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *salt,
-                      size_t saltlen, uint8_t *key, size_t keylen,
-                      uint8_t *info, size_t infolen)
+int hkdf_hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *key, size_t keylen,
+                      uint8_t *salt, size_t saltlen, uint8_t *info,
+                      size_t infolen)
 {
         uint8_t expandbuf[256];
         uint8_t hmac[32];

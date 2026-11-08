@@ -30,6 +30,8 @@ static void usage()
                "  -l, --listen              listen for incoming handshakes\n"
                "  -n, --name NAME           up to 16-character string for the "
                "node name or serial number\n"
+               "  -V, --verbose             enable more messages (leaks "
+               "session secrets)\n"
                "\n");
 }
 
@@ -62,13 +64,15 @@ static void parse_args(int argc, char **argv, struct settings *settings)
             {"interface", required_argument, 0, 'i'},
             {"listen", no_argument, 0, 'l'},
             {"name", required_argument, 0, 'n'},
+            {"verbose", no_argument, 0, 'V'},
             {NULL, 0, NULL, 0},
         };
 
         memset(settings, 0, sizeof(struct settings));
 
         while (1) {
-                opt = getopt_long(argc, argv, "b:c:hi:ln:", long_options, NULL);
+                opt =
+                    getopt_long(argc, argv, "b:c:hi:ln:V", long_options, NULL);
                 if (opt == -1)
                         break;
 
@@ -119,7 +123,14 @@ static void parse_args(int argc, char **argv, struct settings *settings)
                                 free((void *) settings->name);
                         settings->name = strdup(optarg);
                         break;
+                case 'V':
+                        settings->verbose = true;
                 }
+        }
+
+        if (settings->iface == NULL) {
+                printf("error: missing iface name\n");
+                exit(1);
         }
 
         if (settings->node_id == 0) {
@@ -149,17 +160,12 @@ int main(int argc, char **argv)
         c25519_smult(self.pub, c25519_base_x, self.key);
         memset(self.sig, 0, 64);
 
-        printf("iface       %s\n", settings.iface);
-        printf("node_id     %08x\n", settings.node_id);
-        printf("peer_id     %08x\n", settings.peer_id);
-
-        printf("key         ");
-        for (int i = 0; i < 32; i++)
-                printf("%02hhx", self.key[i]);
-        printf("\npub         ");
-        for (int i = 0; i < 32; i++)
-                printf("%02hhx", self.pub[i]);
-        printf("\n");
+        if (settings.verbose) {
+                printf("# iface=%s\n", settings.iface);
+                printf("# node_id=%08x\n", settings.node_id);
+                printf("# peer_id=%08x\n", settings.peer_id);
+                fflush(stdout);
+        }
 
         if (settings.mode == VNODE_CALL)
                 keyshare_call(&self, settings.peer_id);

@@ -1,9 +1,10 @@
 # Compilation rules for vnode
 # Copyright (c) 2026 bellrise
 
-CFLAGS := -Wall -I../include/ -I../lib/c25519/src/
+CFLAGS := -Wall -I../include/ -I../lib/c25519/src/ -I../lib/blake2s/
 
-sources := $(wildcard *.c) ../lib/c25519/src/c25519.c ../lib/c25519/src/f25519.c
+sources := $(wildcard *.c) ../lib/c25519/src/c25519.c ../lib/c25519/src/f25519.c \
+		   ../lib/blake2s/blake2s.c
 objects := $(patsubst %.c,%.o,$(sources))
 
 
@@ -22,3 +23,10 @@ clean:
 .PHONY: compile_flags.txt
 compile_flags.txt:
 	echo $(CFLAGS) | tr ' ' '\n' > $@
+
+# Create the vcan0 interface
+vcan0:
+	if ! ip link show $@ >/dev/null 2>&1; then \
+		ip link add vcan0 type vcan; \
+	fi
+	ip link set vcan0 up

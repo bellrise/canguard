@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+# Test communication between two vcan devices.
+
+import argparse
+import os
+import pprint
+import selectors
+import subprocess
+import sys
+
+
+def test(iface, a_node, b_node):
+    b = subprocess.Popen(
+        [
+            "./vnode",
+            "--interface",
+            str(iface),
+            "--bind",
+            str(b_node),
+            "--listen",
+            "--verbose",
+        ],
+        stdout=subprocess.PIPE,
+        bufsize=0,
+    )
+
+    a = subprocess.Popen(
+        [
+            "./vnode",
+            "--interface",
+            str(iface),
+            "--bind",
+            str(a_node),
+            "--connect",
+            str(b_node),
+            "--verbose",
+        ],
+        stdout=subprocess.PIPE,
+        bufsize=0,
+    )
+
+    a._vcan_name = "\033[90m  INIT (A)\033[32m"
+    b._vcan_name = "\033[90mDEVICE (B)\033[34m"
+    a._reports = {}
+    b._reports = {}
+
+    os.set_blocking(a.stdout.fileno(), False)
+    os.set_blocking(b.stdout.fileno(), False)
+    s = selectors.DefaultSelector()
+    s.register(a.stdout, selectors.EVENT_READ, a)
+    s.register(b.stdout, selectors.EVENT_READ, b)
+
+    def info(*msg):
+        print("\033[1m        %", *msg, "\033[m")
+
+    def dead(*msg):
+        print("\033[1;31m        !", *msg, "\033[m")
+        sys.exit(1)
+
+    info("Running communication...")
+
+    while s.get_map():
+        ready = s.select(timeout=0)
+        for key, _ in ready:
+            buf = key.fileobj.readline()
+            if not len(buf):
+                key.data.wait()
+                key.fileobj.close()
+                s.unregister(key.fileobj)
+                continue
+
+            d = str(buf, "utf8").rstrip()
+            if d.startswith("# "):
+                k, v = d[2:].split("=", 2)
+                d = f"{k}: {v}"
+                key.data._reports[k] = v
+            print(key.data._vcan_name, d + "\033[0m")
+
+    a_data = a._reports
+    b_data = b._reports
+
+    print("\033[90m", end="")
+    pprint.pp(a_data)
+    pprint.pp(b_data)
+    print("\033[m", end="")
+
+    # Checks
+
+    if a_data["ecdh"] != b_data["ecdh"]:
+        dead("ECDH shared secret does not match")
+    else:
+        info("ECDH shared secret OK")
+
+    if a_data["send_skey"] != b_data["recv_skey"]:
+        dead("A -> B session key does not match")
+    else:
+        info("A -> B session key OK")
+
+    if a_data["recv_skey"] != b_data["send_skey"]:
+        dead("B -> A session key does not match")
+    else:
+        info("B -> A session key OK")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Test communication between two vcan devices, powered by vnode with CANguard."
+    )
+
+    parser.add_argument(
+        "-i",
+        "--interface",
+        help="use the given CAN interface, like vcan0",
+        default="vcan0",
+        metavar="IFACE",
+    )
+    parser.add_argument(
+        "-A", help="base address for the A node", default=0x15000000, metavar="CANID"
+    )
+    parser.add_argument(
+        "-B", help="base address for the B node", default=0x15000010, metavar="CANID"
+    )
+
+    args = parser.parse_args()
+    test(args.interface, args.A, args.B)
+
+
+main()

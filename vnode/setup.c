@@ -59,6 +59,7 @@ int setup_node(struct node *self, struct settings *settings)
         self->mode = settings->mode;
         self->node_id = settings->node_id;
         self->response_timeout = 100;
+        self->verbose = settings->verbose;
 
         return 0;
 }
