@@ -2,7 +2,6 @@
    Copyright (c) 2026 bellrise */
 
 #include "vnode.h"
-
 #include <c25519.h>
 #include <canguard.h>
 #include <getopt.h>
@@ -37,14 +36,14 @@ static void usage()
 
 static void check_node_id(long id)
 {
-        if (id < 0x800 || id > 0x1FFFFFF0) {
+        if (id < 0x800 || id > 0x1ffffff0) {
                 printf("error: node ID must be within [800h, 1FFFFFF0h], found "
                        "0x%lx\n",
                        id);
                 exit(1);
         }
 
-        if ((id & 0x1FFFFFF0) != id) {
+        if ((id & 0x1ffffff0) != id) {
                 printf("error: node ID must be 16-byte aligned (last nibble "
                        "0), found 0x%lx\n",
                        id);
@@ -58,21 +57,22 @@ static void parse_args(int argc, char **argv, struct settings *settings)
         int opt;
 
         struct option long_options[] = {
-            {"bind", required_argument, 0, 'b'},
-            {"connect", required_argument, 0, 'c'},
-            {"help", no_argument, 0, 'h'},
-            {"interface", required_argument, 0, 'i'},
-            {"listen", no_argument, 0, 'l'},
-            {"name", required_argument, 0, 'n'},
-            {"verbose", no_argument, 0, 'V'},
-            {NULL, 0, NULL, 0},
+            {     "bind", required_argument,    0, 'b'},
+            {  "connect", required_argument,    0, 'c'},
+            {     "help",       no_argument,    0, 'h'},
+            {"interface", required_argument,    0, 'i'},
+            {   "listen",       no_argument,    0, 'l'},
+            {     "name", required_argument,    0, 'n'},
+            { "testfile", required_argument,    0, 't'},
+            {  "verbose",       no_argument,    0, 'V'},
+            {       NULL,                 0, NULL,   0},
         };
 
         memset(settings, 0, sizeof(struct settings));
 
         while (1) {
-                opt =
-                    getopt_long(argc, argv, "b:c:hi:ln:V", long_options, NULL);
+                opt = getopt_long(argc, argv, "b:c:hi:ln:t:V", long_options,
+                                  NULL);
                 if (opt == -1)
                         break;
 
@@ -82,6 +82,7 @@ static void parse_args(int argc, char **argv, struct settings *settings)
                         check_node_id(base_id);
                         settings->node_id = base_id;
                         break;
+
                 case 'c':
                         if (settings->mode != VNODE_NONE) {
                                 printf("error: cannot use %s, already selected "
@@ -92,17 +93,20 @@ static void parse_args(int argc, char **argv, struct settings *settings)
                         base_id = strtol(optarg, NULL, 0);
                         check_node_id(base_id);
                         settings->peer_id = base_id;
-                        settings->mode = VNODE_CALL;
+                        settings->mode    = VNODE_CALL;
                         break;
+
                 case 'h':
                         usage();
                         exit(0);
                         break;
+
                 case 'i':
                         if (settings->iface)
                                 free((void *) settings->iface);
                         settings->iface = strdup(optarg);
                         break;
+
                 case 'l':
                         if (settings->mode != VNODE_NONE) {
                                 printf("error: cannot use %s, already selected "
@@ -112,6 +116,7 @@ static void parse_args(int argc, char **argv, struct settings *settings)
                         }
                         settings->mode = VNODE_LISTEN;
                         break;
+
                 case 'n':
                         if (strlen(optarg) > 16) {
                                 printf("error: name cannot be longer than 16 "
@@ -123,8 +128,16 @@ static void parse_args(int argc, char **argv, struct settings *settings)
                                 free((void *) settings->name);
                         settings->name = strdup(optarg);
                         break;
+
+                case 't':
+                        if (settings->testfile)
+                                free((void *) settings->testfile);
+                        settings->testfile = strdup(optarg);
+                        break;
+
                 case 'V':
                         settings->verbose = true;
+                        break;
                 }
         }
 
@@ -148,6 +161,7 @@ static void parse_args(int argc, char **argv, struct settings *settings)
 int main(int argc, char **argv)
 {
         struct settings settings;
+        struct session con;
         struct node self;
 
         parse_args(argc, argv, &settings);
@@ -168,9 +182,11 @@ int main(int argc, char **argv)
         }
 
         if (settings.mode == VNODE_CALL)
-                keyshare_call(&self, settings.peer_id);
+                keyshare_call(&self, &con, settings.peer_id);
         if (settings.mode == VNODE_LISTEN)
-                keyshare_listen(&self);
+                keyshare_listen(&self, &con);
+
+        conv_simulate(&self, &con);
 
         close_node(&self);
 }

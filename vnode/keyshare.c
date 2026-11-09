@@ -2,7 +2,6 @@
    Copyright (c) 2026 bellrise */
 
 #include "vnode.h"
-
 #include <blake2.h>
 #include <c25519.h>
 #include <canguard.h>
@@ -22,15 +21,15 @@ static int build_keyshare_frame(struct node *self, struct session *con,
         struct canguard_keyshare *ks;
         int namelen;
 
-        ks = (struct canguard_keyshare *) frame->data;
+        ks            = (struct canguard_keyshare *) frame->data;
         frame->can_id = (con->peer_id + con->peer_port) | CAN_EFF_FLAG;
-        frame->flags = 0;
-        frame->len = 64;
+        frame->flags  = 0;
+        frame->len    = 64;
 
         memset(ks, 0, sizeof(*ks));
-        ks->ver_port = con->local_port & 0xF;
-        ks->flags = flags;
-        ks->addr = self->node_id;
+        ks->ver_port = con->local_port & 0xf;
+        ks->flags    = flags;
+        ks->addr     = self->node_id;
         memcpy(ks->nonce, con->nonce.local_nonce, 8);
 
         if (self->name && strlen(self->name)) {
@@ -45,8 +44,8 @@ static int build_keyshare_frame(struct node *self, struct session *con,
         return 0;
 }
 
-static int wait_frame(struct node *self, struct canfd_frame *frame,
-                      uint32_t addr, int timeout_ms)
+int wait_frame(struct node *self, struct canfd_frame *frame, uint32_t addr,
+               int timeout_ms)
 {
         struct pollfd poll_req;
         struct timespec tstart;
@@ -57,17 +56,17 @@ static int wait_frame(struct node *self, struct canfd_frame *frame,
 
         /* Poll until we get a frame or run out of time. */
 
-        poll_req.fd = self->can_sock;
+        poll_req.fd     = self->can_sock;
         poll_req.events = POLLIN;
         clock_gettime(CLOCK_MONOTONIC, &tstart);
 
         while (1) {
                 clock_gettime(CLOCK_MONOTONIC, &tnow);
-                tdiff.tv_sec = tnow.tv_sec - tstart.tv_sec;
+                tdiff.tv_sec  = tnow.tv_sec - tstart.tv_sec;
                 tdiff.tv_nsec = tnow.tv_nsec - tstart.tv_nsec;
                 if (tdiff.tv_nsec < 0) {
-                        tdiff.tv_sec -= 1;
-                        tdiff.tv_nsec = 1000000000 + tdiff.tv_nsec;
+                        tdiff.tv_sec  -= 1;
+                        tdiff.tv_nsec  = 1000000000 + tdiff.tv_nsec;
                 }
 
                 process_ms = tdiff.tv_sec * 1000 + tdiff.tv_nsec / 1000000;
@@ -88,8 +87,8 @@ static int wait_frame(struct node *self, struct canfd_frame *frame,
         }
 }
 
-static int wait_frame_err(struct node *self, struct canfd_frame *frame,
-                          uint32_t addr, int timeout_ms)
+int wait_frame_err(struct node *self, struct canfd_frame *frame, uint32_t addr,
+                   int timeout_ms)
 {
         int err;
 
@@ -132,16 +131,26 @@ static void report_hex_string(const char *name, uint8_t *buf, size_t bufsize)
         fflush(stdout);
 }
 
+/* Info strings like in CANguard/4: Deriving session keys */
+#define TAG_SKEY_TO_INIT   "v=0;d=initiator;p=data"
+#define TAG_SKEY_TO_DEVICE "v=0;d=device;p=data"
+#define TAG_MKEY_TO_INIT   "v=0;d=initiator;p=mac"
+#define TAG_MKEY_TO_DEVICE "v=0;d=device;p=mac"
+
 static int make_session_keys(struct node *self, struct session *con)
 {
-        uint8_t *tag_to_initiator = (uint8_t *) "ver=0;dir=to-initiator";
-        uint8_t *tag_to_device = (uint8_t *) "ver=0;dir=to-device";
-        uint8_t *send_info;
-        uint8_t *recv_info;
+        const char *send_dkey_info;
+        const char *recv_dkey_info;
+        const char *send_mkey_info;
+        const char *recv_mkey_info;
         uint8_t ecdh_key[32];
         uint8_t nonce[16];
+        uint8_t byte;
 
-        /* Construct the nonce: the initiator part always first. */
+        /* To follow CANguard/4 for key derivation, we need to construct the
+           nonce in such a way that the initiator's nonce is the same. Then
+           check for the info input to HKDF to match the direction. */
+
         memcpy(&nonce[0],
                con->is_initiator ? con->nonce.local_nonce
                                  : con->nonce.peer_nonce,
@@ -154,95 +163,137 @@ static int make_session_keys(struct node *self, struct session *con)
         /* X25519 key exchange. */
         c25519_smult(ecdh_key, con->peer_pub, self->key);
 
-        send_info = con->is_initiator ? tag_to_device : tag_to_initiator;
-        recv_info = con->is_initiator ? tag_to_initiator : tag_to_device;
+        /* RFC 7748/6.1 specifies that we need to check if the resulting ECDH
+           key is all zeroes, after an attack. */
 
-        hkdf_hmac_blake2s(con->send_skey, 32, ecdh_key, 32, nonce, 16,
-                          send_info, strlen((char *) send_info));
-        hkdf_hmac_blake2s(con->recv_skey, 32, ecdh_key, 32, nonce, 16,
-                          recv_info, strlen((char *) recv_info));
+        byte = 0;
+        for (int i = 0; i < 32; i++)
+                byte |= ecdh_key[i];
+
+        if (byte == 0)
+                return EBADE;
+
+        send_dkey_info =
+            con->is_initiator ? TAG_SKEY_TO_DEVICE : TAG_SKEY_TO_INIT;
+        recv_dkey_info =
+            con->is_initiator ? TAG_SKEY_TO_INIT : TAG_SKEY_TO_DEVICE;
+        send_mkey_info =
+            con->is_initiator ? TAG_MKEY_TO_DEVICE : TAG_MKEY_TO_INIT;
+        recv_mkey_info =
+            con->is_initiator ? TAG_MKEY_TO_INIT : TAG_MKEY_TO_DEVICE;
+
+        hkdf_hmac_blake2s(con->send_dkey, 32, ecdh_key, 32, nonce, 16,
+                          (uint8_t *) send_dkey_info,
+                          strlen((char *) send_dkey_info));
+        hkdf_hmac_blake2s(con->recv_dkey, 32, ecdh_key, 32, nonce, 16,
+                          (uint8_t *) recv_dkey_info,
+                          strlen((char *) recv_dkey_info));
+        hkdf_hmac_blake2s(con->send_mkey, 32, ecdh_key, 32, nonce, 16,
+                          (uint8_t *) send_mkey_info,
+                          strlen((char *) send_mkey_info));
+        hkdf_hmac_blake2s(con->recv_mkey, 32, ecdh_key, 32, nonce, 16,
+                          (uint8_t *) recv_mkey_info,
+                          strlen((char *) recv_mkey_info));
 
         if (self->verbose) {
                 report_hex_string("ecdh", ecdh_key, 32);
-                report_hex_string("send_skey", con->send_skey, 32);
-                report_hex_string("recv_skey", con->recv_skey, 32);
+                report_hex_string("send_dkey", con->send_dkey, 32);
+                report_hex_string("recv_dkey", con->recv_dkey, 32);
+                report_hex_string("send_mkey", con->send_mkey, 32);
+                report_hex_string("recv_mkey", con->recv_mkey, 32);
         }
 
         return 0;
 }
 
-int keyshare_call(struct node *self, uint32_t peer_id)
+int keyshare_call(struct node *self, struct session *con, uint32_t peer_id)
 {
         struct canguard_keyshare *ks;
         struct canfd_frame frame;
-        struct session con;
+        uint8_t keyaccept_buffer[8];
 
         /* Preconfigure session. */
-        con.local_port = 1;
-        con.peer_port = 0;
-        con.peer_id = peer_id;
-        con.is_initiator = 1;
-        generate_session_nonce(&con);
+        memset(con, 0, sizeof(*con));
+        con->local_port   = 1;
+        con->peer_port    = 0;
+        con->peer_id      = peer_id;
+        con->is_initiator = 1;
+        con->node         = self;
+        generate_session_nonce(con);
 
         /* Send initial keyshare frame. */
-        build_keyshare_frame(self, &con, &frame, CANGUARD_FWANTSIGN);
+        build_keyshare_frame(self, con, &frame, 0);
         write(self->can_sock, &frame, CANFD_MTU);
 
         /* Wait for reply on the selected port. */
-        wait_frame_err(self, &frame, self->node_id + con.local_port,
+        wait_frame_err(self, &frame, self->node_id + con->local_port,
                        self->response_timeout);
-        ks = (struct canguard_keyshare *) frame.data;
-        con.peer_port = ks->ver_port & 0xF;
-        memcpy(con.nonce.peer_nonce, ks->nonce, 8);
-        memcpy(con.peer_pub, ks->pkey, 32);
+        ks             = (struct canguard_keyshare *) frame.data;
+        con->peer_port = ks->ver_port & 0xf;
+        memcpy(con->nonce.peer_nonce, ks->nonce, 8);
+        memcpy(con->peer_pub, ks->pkey, 32);
+        memcpy(con->peer_name, ks->name, 16);
 
-        make_session_keys(self, &con);
-
-        if (ks->flags & CANGUARD_FWITHSIGN) {
-                wait_frame_err(self, &frame, self->node_id + con.local_port,
-                               self->response_timeout);
-                if (frame.len != 64) {
-                        printf("error: expected key signature to have 64 B "
-                               "payload, got %d\n",
-                               frame.len);
-                        exit(1);
-                }
-
-                memcpy(con.peer_sig, frame.data, 64);
+        if (make_session_keys(self, con)) {
+                printf("error: invalid ECDH key exchange - resulting X25519 "
+                       "secret is all zeroes\n");
+                exit(1);
         }
+
+        /* Send KEYACCEPT frame as confirmation. If the other side correctly
+           decrypts the frame, the session is initialized. */
+
+        getrandom(keyaccept_buffer, 8, GRND_RANDOM);
+        frame_encrypt(con, frame.data, keyaccept_buffer, 8);
+        frame.can_id = (con->peer_id + con->peer_port) | CAN_EFF_FLAG;
+        frame.len    = 8 + 4; /* 8 keyaccept + 4 auth tag */
+        frame.flags  = 0;
+
+        write(self->can_sock, &frame, CANFD_MTU);
 
         return 0;
 }
 
-int keyshare_listen(struct node *self)
+int keyshare_listen(struct node *self, struct session *con)
 {
+        uint8_t keyaccept_data[60];
         struct canguard_keyshare *ks;
         struct canfd_frame frame;
-        struct session con;
 
         /* Preconfigure session. */
-        con.local_port = 1;
-        con.peer_port = 0;
-        con.is_initiator = 0;
-        generate_session_nonce(&con);
+        memset(con, 0, sizeof(*con));
+        con->local_port   = 1;
+        con->peer_port    = 0;
+        con->is_initiator = 0;
+        con->node         = self;
+        generate_session_nonce(con);
 
         /* Receive a frame on our control port. */
         wait_frame_err(self, &frame, self->node_id, 20000000);
-        ks = (struct canguard_keyshare *) frame.data;
-        con.peer_id = ks->addr;
-        con.peer_port = ks->ver_port & 0xF;
-        memcpy(con.nonce.peer_nonce, ks->nonce, 8);
-        memcpy(con.peer_pub, ks->pkey, 32);
+        ks             = (struct canguard_keyshare *) frame.data;
+        con->peer_id   = ks->addr;
+        con->peer_port = ks->ver_port & 0xf;
+        memcpy(con->nonce.peer_nonce, ks->nonce, 8);
+        memcpy(con->peer_pub, ks->pkey, 32);
+        memcpy(con->peer_name, ks->name, 16);
 
-        make_session_keys(self, &con);
+        if (make_session_keys(self, con)) {
+                printf("error: invalid ECDH key exchange - resulting X25519 "
+                       "secret is all zeroes\n");
+                exit(1);
+        }
 
-        /* Build reply of our public key, along with the signature. */
-        build_keyshare_frame(self, &con, &frame, CANGUARD_FWITHSIGN);
+        /* Key share reply with our public key. */
+        build_keyshare_frame(self, con, &frame, 0);
         write(self->can_sock, &frame, CANFD_MTU);
 
-        frame.len = 64;
-        memcpy(frame.data, self->sig, 64);
-        write(self->can_sock, &frame, CANFD_MTU);
+        /* Wait for KEYACCEPT with our data. */
+        wait_frame_err(self, &frame, self->node_id + con->local_port, 100);
+
+        if (frame_decrypt(con, keyaccept_data, frame.data, frame.len)) {
+                printf("error: tampered KEYACCEPT frame received\n");
+                exit(1);
+        }
 
         return 0;
 }

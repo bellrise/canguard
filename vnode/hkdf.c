@@ -38,7 +38,7 @@ int hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *key, size_t keylen,
         blake2s_final(&hashstate, out, outlen);
 
         memcpy(opad, key, keylen);
-        xor_buffer(opad, 64, 0x5C);
+        xor_buffer(opad, 64, 0x5c);
 
         blake2s_init(&hashstate, outlen);
         blake2s_update(&hashstate, opad, 64);
