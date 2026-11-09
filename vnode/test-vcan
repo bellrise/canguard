@@ -3,13 +3,12 @@
 
 import argparse
 import os
-import pprint
 import selectors
 import subprocess
 import sys
 
 
-def test(iface, a_node, b_node):
+def test(iface, a_node, b_node, test_file):
     b = subprocess.Popen(
         [
             "./vnode",
@@ -19,6 +18,8 @@ def test(iface, a_node, b_node):
             str(b_node),
             "--listen",
             "--verbose",
+            "--testfile",
+            test_file,
         ],
         stdout=subprocess.PIPE,
         bufsize=0,
@@ -34,6 +35,8 @@ def test(iface, a_node, b_node):
             "--connect",
             str(b_node),
             "--verbose",
+            "--testfile",
+            test_file,
         ],
         stdout=subprocess.PIPE,
         bufsize=0,
@@ -43,6 +46,7 @@ def test(iface, a_node, b_node):
     b._vcan_name = "\033[90mDEVICE (B)\033[34m"
     a._reports = {}
     b._reports = {}
+    messages = {}
 
     os.set_blocking(a.stdout.fileno(), False)
     os.set_blocking(b.stdout.fileno(), False)
@@ -51,10 +55,10 @@ def test(iface, a_node, b_node):
     s.register(b.stdout, selectors.EVENT_READ, b)
 
     def info(*msg):
-        print("\033[1m        %", *msg, "\033[m")
+        print(f"\033[1m        % ({test_file})", *msg, "\033[m")
 
     def dead(*msg):
-        print("\033[1;31m        !", *msg, "\033[m")
+        print(f"\033[1;31m        ! ({test_file})", *msg, "\033[m")
         sys.exit(1)
 
     info("Running communication...")
@@ -73,33 +77,37 @@ def test(iface, a_node, b_node):
             if d.startswith("# "):
                 k, v = d[2:].split("=", 2)
                 d = f"{k}: {v}"
-                key.data._reports[k] = v
+                if k == "msg":
+                    msg_num, msg_err = v.split(":", 2)
+                    messages[int(msg_num)] = msg_err
+                else:
+                    key.data._reports[k] = v
+            if d.startswith("error: "):
+                d = "\033[1;31m" + d
             print(key.data._vcan_name, d + "\033[0m")
 
     a_data = a._reports
     b_data = b._reports
 
-    print("\033[90m", end="")
-    pprint.pp(a_data)
-    pprint.pp(b_data)
-    print("\033[m", end="")
-
     # Checks
 
-    if a_data["ecdh"] != b_data["ecdh"]:
-        dead("ECDH shared secret does not match")
-    else:
-        info("ECDH shared secret OK")
+    match_pairs = [
+        ["ecdh", "ecdh"],
+        ["send_dkey", "recv_dkey"],
+        ["recv_dkey", "send_dkey"],
+        ["send_mkey", "recv_mkey"],
+        ["recv_mkey", "send_mkey"],
+    ]
 
-    if a_data["send_skey"] != b_data["recv_skey"]:
-        dead("A -> B session key does not match")
-    else:
-        info("A -> B session key OK")
+    for a_field, b_field in match_pairs:
+        if a_data[a_field] != b_data[b_field]:
+            dead(f"A's {a_field} does not match B's {b_field}")
+        else:
+            info(f"A's {a_field} == B's {b_field}")
 
-    if a_data["recv_skey"] != b_data["send_skey"]:
-        dead("B -> A session key does not match")
-    else:
-        info("B -> A session key OK")
+    for msg_num, msg_err in messages.items():
+        if msg_err != "OK":
+            dead(f"message {msg_num} is incorrect: {msg_err}")
 
 
 def main():
@@ -122,7 +130,13 @@ def main():
     )
 
     args = parser.parse_args()
-    test(args.interface, args.A, args.B)
+
+    cases = os.listdir("tests")
+    for case in cases:
+        path = "tests/" + case
+        test(args.interface, args.A, args.B, path)
+
+    print("\033[1;32m        % All test cases pass.\033[m")
 
 
 main()
