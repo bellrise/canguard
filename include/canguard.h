@@ -12,6 +12,9 @@
 
 # define CANGUARD_VER 0
 
+/* Allowed amount of skipped counters during packet drop. */
+# define CANGUARD_SKIP_COUNTERS 8
+
 /* Node address block starts from the BASEID, incrementing by 16 per node. This
    means that every node gets a control port at offset 0, and 15 additional
    communication ports ending at 0xF. */

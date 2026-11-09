@@ -157,8 +157,8 @@ based on the session keys.
 ------------------------
 
 [a] Session keys are derived from the shared secret  value  from  the  ECDH
-X25519 key exchange, and the public nonce values in such  a  way  that  two
-symetrical encryption keys are the result. Each key is used for a  seperate
+X25519 key exchange, and the public nonce values in such a  way  that  four
+symetrical encryption keys are the result. Each pair is used for a seperate
 direction: from A to B and B to A.
 
 [b] Used names:
@@ -168,20 +168,28 @@ direction: from A to B and B to A.
 - **QA**: public key component of A
 - **QB**: public key component of B
 - **K**: is the shared secret from X25519 exchange
+- **send_dkey**: data key used for encrypting outgoing messages
+- **send_mkey**: MAC key used for authenticating outgoing messages
+- **recv_dkey**: data key used for decrypting incoming messages
+- **recv_mkey**: MAC key used for decrypting incoming messages
 
 [c] On the initiator side::
 
     nonce       = A_nonce || B_nonce
     K           = X25519(dA, QB)
-    send_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-device")
-    recv_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-initiator")
+    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=data")
+    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=data")
+    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=mac")
+    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=mac")
 
 [d] On the client side::
 
     nonce       = A_nonce || B_nonce
     K           = X25519(dB, QA)
-    send_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-initiator")
-    recv_key    = HKDF-HMAC-Blake2s(K, nonce, "ver=0;dir=to-device")
+    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=data")
+    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=data")
+    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=mac")
+    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=mac")
 
 [e] Where X25519(a, b) returns a shared secret based on both key pairs,  as
 defined in RFC 7748.
