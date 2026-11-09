@@ -1,0 +1,8 @@
+aes LICENSE
+===========
+
+This library is used for  the  CANguard  reference  implementation  project
+under the UNLICENSE, as  specified  in  the  original  repository  of  this
+project. It has been modified to only include the required files.
+
+Source from: https://github.com/kokke/tiny-AES-c
