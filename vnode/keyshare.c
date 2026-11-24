@@ -132,10 +132,10 @@ static void report_hex_string(const char *name, uint8_t *buf, size_t bufsize)
 }
 
 /* Info strings like in CANguard/4: Deriving session keys */
-#define TAG_SKEY_TO_INIT   "v=0;d=initiator;p=data"
-#define TAG_SKEY_TO_DEVICE "v=0;d=device;p=data"
-#define TAG_MKEY_TO_INIT   "v=0;d=initiator;p=mac"
-#define TAG_MKEY_TO_DEVICE "v=0;d=device;p=mac"
+#define TAG_DKEY_TO_INIT   "v=0; d=A; p=data"
+#define TAG_DKEY_TO_DEVICE "v=0; d=B; p=data"
+#define TAG_MKEY_TO_INIT   "v=0; d=A; p=sign"
+#define TAG_MKEY_TO_DEVICE "v=0; d=B; p=sign"
 
 static int make_session_keys(struct node *self, struct session *con)
 {
@@ -174,9 +174,9 @@ static int make_session_keys(struct node *self, struct session *con)
                 return EBADE;
 
         send_dkey_info =
-            con->is_initiator ? TAG_SKEY_TO_DEVICE : TAG_SKEY_TO_INIT;
+            con->is_initiator ? TAG_DKEY_TO_DEVICE : TAG_DKEY_TO_INIT;
         recv_dkey_info =
-            con->is_initiator ? TAG_SKEY_TO_INIT : TAG_SKEY_TO_DEVICE;
+            con->is_initiator ? TAG_DKEY_TO_INIT : TAG_DKEY_TO_DEVICE;
         send_mkey_info =
             con->is_initiator ? TAG_MKEY_TO_DEVICE : TAG_MKEY_TO_INIT;
         recv_mkey_info =

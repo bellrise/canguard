@@ -18,6 +18,8 @@ def test(iface, a_node, b_node, test_file):
             str(b_node),
             "--listen",
             "--verbose",
+            "--name",
+            "Test Node B",
             "--testfile",
             test_file,
         ],
@@ -35,6 +37,8 @@ def test(iface, a_node, b_node, test_file):
             "--connect",
             str(b_node),
             "--verbose",
+            "--name",
+            "Test Node A",
             "--testfile",
             test_file,
         ],
@@ -129,12 +133,24 @@ def main():
         "-B", help="base address for the B node", default=0x15000010, metavar="CANID"
     )
 
+    parser.add_argument(
+        "-t",
+        "--test",
+        help="run a single test",
+        required=False,
+        default=None,
+        metavar="PATH",
+    )
+
     args = parser.parse_args()
 
-    cases = os.listdir("tests")
-    for case in cases:
-        path = "tests/" + case
-        test(args.interface, args.A, args.B, path)
+    if args.test:
+        test(args.interface, args.A, args.B, args.test)
+    else:
+        cases = os.listdir("tests")
+        for case in cases:
+            path = "tests/" + case
+            test(args.interface, args.A, args.B, path)
 
     print("\033[1;32m        % All test cases pass.\033[m")
 

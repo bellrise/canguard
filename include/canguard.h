@@ -19,7 +19,7 @@
    means that every node gets a control port at offset 0, and 15 additional
    communication ports ending at 0xF. */
 # define CANGUARD_CTRLPORT 0x0
-# define CANGUARD_LASTPORT 0xF
+# define CANGUARD_LASTPORT 0xf
 
 /* Flags for the keyshare frames. */
 # define CANGUARD_FWANTSIGN 0x01 /* Request a signature from the peer. */

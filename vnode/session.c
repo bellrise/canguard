@@ -23,6 +23,7 @@ struct tag_data
 {
         uint32_t peer_id;
         uint32_t textlen;
+        uint32_t block_id;
         uint8_t cipher[60];
 };
 
@@ -48,9 +49,6 @@ int frame_encrypt(struct session *con, uint8_t *out, uint8_t *text, int textlen)
                 aes_encrypt(&aes_context, &xor_blocks[i * 16]);
         }
 
-        /* Increment frame counter by 4 blocks. */
-        con->send_counter += 4;
-
         /* 2. XOR encryption blocks with plain text to get cipher text. */
 
         for (size_t i = 0; i < textlen; i++)
@@ -59,10 +57,14 @@ int frame_encrypt(struct session *con, uint8_t *out, uint8_t *text, int textlen)
         /* 3. Calculate authentication code based on cipher text. */
 
         memset(&tag_data, 0, sizeof(tag_data));
-        tag_data.peer_id = htobe32(con->peer_id + con->peer_port);
-        tag_data.textlen = htobe32(textlen);
+        tag_data.peer_id  = htobe32(con->peer_id + con->peer_port);
+        tag_data.textlen  = htobe32(textlen);
+        tag_data.block_id = htobe32(con->send_counter);
         memcpy(tag_data.cipher, cipher, textlen);
         blake2s(auth_tag, 4, &tag_data, 68, con->send_mkey, 32);
+
+        /* Increment frame counter by 4 blocks. */
+        con->send_counter += 4;
 
         /* Construct frame. */
         memcpy(out, cipher, textlen);
@@ -101,9 +103,6 @@ int frame_decrypt(struct session *con, uint8_t *out, uint8_t *cipher,
                 aes_encrypt(&aes_context, &xor_blocks[i * 16]);
         }
 
-        /* Increment frame counter by 4 blocks. */
-        con->recv_counter += 4;
-
         /* 2. XOR decryption blocks with cipher text to get plain text. */
 
         for (size_t i = 0; i < cipherlen - 4; i++)
@@ -112,10 +111,14 @@ int frame_decrypt(struct session *con, uint8_t *out, uint8_t *cipher,
         /* 3. Calculate authentication code based on cipher text. */
 
         memset(&tag_data, 0, sizeof(tag_data));
-        tag_data.peer_id = htobe32(con->node->node_id + con->local_port);
-        tag_data.textlen = htobe32(cipherlen - 4);
+        tag_data.peer_id  = htobe32(con->node->node_id + con->local_port);
+        tag_data.textlen  = htobe32(cipherlen - 4);
+        tag_data.block_id = htobe32(con->recv_counter);
         memcpy(tag_data.cipher, cipher, cipherlen - 4);
         blake2s(auth_tag, 4, &tag_data, 68, con->recv_mkey, 32);
+
+        /* Increment frame counter by 4 blocks. */
+        con->recv_counter += 4;
 
         if (con->node->verbose) {
                 report_hex_string("recv_auth_tag", (void *) &auth_tag,
@@ -126,6 +129,11 @@ int frame_decrypt(struct session *con, uint8_t *out, uint8_t *cipher,
 
         if (memcmp(auth_tag, &cipher[cipherlen - 4], 4))
                 return EBADMSG;
+
+        /* Construct reply. */
+
+        memcpy(out, text, cipherlen - 4);
+        report_hex_string("recv_out_frame", out, cipherlen - 4);
 
         return 0;
 }

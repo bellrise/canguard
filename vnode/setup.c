@@ -79,11 +79,17 @@ static void parse_testfile(struct node *self, const char *path)
 
         line = 0;
 
-        while (fgets(buf, 127, f)) {
+        while (1) {
+                memset(buf, 0, sizeof(buf));
+                if (!fgets(buf, 127, f))
+                        break;
+
                 line++;
 
                 if (buf[125] != 0 && buf[125] != '\n') {
                         fclose(f);
+                        printf("125='%c' (0x%x) buf='%s'\n", buf[125], buf[125],
+                               buf);
                         printf("error: testfile line %d too long\n", line);
                         exit(1);
                 }

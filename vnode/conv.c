@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <linux/can.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 int conv_simulate(struct node *self, struct session *con)
@@ -46,9 +47,17 @@ int conv_simulate(struct node *self, struct session *con)
 
                         if (frame_decrypt(con, buffer, frame.data, frame.len)) {
                                 printf("error: bad decryption, message %d "
-                                       "tampered or out-of-order",
+                                       "tampered or out-of-order\n",
                                        i);
                                 printf("# msg=%d:EBADMSG\n", i);
+                                continue;
+                        }
+
+                        if (memcmp(buffer, msg->msg, msg->len)) {
+                                printf("error: bad decryption, message %d "
+                                       "differs from sent\n",
+                                       i);
+                                printf("# msg=%d:EBADCONTENT\n", i);
                                 continue;
                         }
 

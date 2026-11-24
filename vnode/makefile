@@ -1,7 +1,7 @@
 # Compilation rules for vnode
 # Copyright (c) 2026 bellrise
 
-CFLAGS := -Wall -I../include/ -I../lib/c25519/src/ -I../lib/blake2s/ -I../lib/aes/
+CFLAGS := -Wall -Os -I../include/ -I../lib/c25519/src/ -I../lib/blake2s/ -I../lib/aes/
 
 sources := $(wildcard *.c) ../lib/c25519/src/c25519.c ../lib/c25519/src/f25519.c \
 		   ../lib/blake2s/blake2s.c ../lib/aes/aes.c

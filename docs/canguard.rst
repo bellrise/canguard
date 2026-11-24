@@ -177,19 +177,19 @@ direction: from A to B and B to A.
 
     nonce       = A_nonce || B_nonce
     K           = X25519(dA, QB)
-    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=data")
-    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=data")
-    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=mac")
-    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=mac")
+    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=B; p=data")
+    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=A; p=data")
+    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=B; p=sign")
+    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=A; p=sign")
 
 [d] On the client side::
 
     nonce       = A_nonce || B_nonce
     K           = X25519(dB, QA)
-    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=data")
-    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=data")
-    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=initiator;p=mac")
-    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0;d=device;p=mac")
+    send_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=A; p=data")
+    recv_dkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=B; p=data")
+    send_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=A; p=sign")
+    recv_mkey   = HKDF-HMAC-Blake2s(K, nonce, "v=0; d=B; p=sign")
 
 [e] Where X25519(a, b) returns a shared secret based on both key pairs,  as
 defined in RFC 7748.
