@@ -15,6 +15,14 @@
 /* Allowed amount of skipped counters during packet drop. */
 # define CANGUARD_SKIP_COUNTERS 8
 
+/* Frame types. */
+# define CANGUARD_KEYSHARE 0x00 /* Initial key sharing frame */
+# define CANGUARD_LINKSTOP 0x01 /* Link stop frame */
+
+/* Error reasons. */
+# define CANGUARD_END        0x00 /* End connection. */
+# define CANGUARD_BADDECRYPT 0x01 /* Could not decrypt within N counters. */
+
 /* Node address block starts from the BASEID, incrementing by 16 per node. This
    means that every node gets a control port at offset 0, and 15 additional
    communication ports ending at 0xF. */
@@ -29,18 +37,31 @@
    bitfields for ver and port, as they are non-portable. */
 struct canguard_keyshare
 {
-        uint8_t ver_port; /* Protocol framing format and local port number. */
-        uint8_t flags;    /* One of CANGUARD_F* */
-        uint8_t _res[2];
-        uint32_t addr;    /* Calling address. */
-        uint8_t nonce[8]; /* Random value for handshake. */
-        uint8_t name[16]; /* Node name. */
-        uint8_t pkey[32]; /* Public key component of Curve25519. */
+        uint8_t ver_port;   /* Protocol framing format and local port number. */
+        uint8_t flags;      /* One of CANGUARD_F* */
+        uint8_t user_flags; /* Custom flags for users. */
+        uint8_t frame_type; /* Type of frame, this must be CANGUARD_KEYSHARE. */
+        uint32_t addr;      /* Calling address. */
+        uint8_t nonce[8];   /* Random value for handshake. */
+        uint8_t name[16];   /* Node name. */
+        uint8_t pkey[32];   /* Public key component of Curve25519. */
 };
 
 struct canguard_keysign
 {
         uint8_t sign[64]; /* Public key ed25519 signature. */
+};
+
+struct canguard_linkstop
+{
+        uint8_t ver_port;   /* Protocol framing format and local port number. */
+        uint8_t flags;      /* One of CANGUARD_F* */
+        uint8_t user_flags; /* Custom flags for users. */
+        uint8_t frame_type; /* Type of frame, this must be CANGUARD_LINKSTOP. */
+        uint32_t addr;      /* Calling address. */
+        uint8_t reason;     /* Error reason. */
+        uint8_t resv[7];    /* Zeroed data. */
+        uint8_t mac[4];     /* Authentication tag. */
 };
 
 #endif /* CANGUARD_H */

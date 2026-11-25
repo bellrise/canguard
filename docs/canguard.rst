@@ -45,7 +45,7 @@ length.
 
      0      7 8     15 16    23 24    31 b
     +--------+--------+--------+--------+ 0 B
-    |Ver|Port| Flags  | User F.| (resv) |
+    |Ver|Port| Flags  | User F.| F. Type|
     +--------+--------+--------+--------+ 4 B
     | Calling Address                   |
     +--------+--------+--------+--------+ 8 B
@@ -83,14 +83,17 @@ functionality  of  this  protocol,  possibly  adding  more  frames  to  the
 conversation. Note that to conform to this  document  the  KEYSHARE  frames
 payload may not be interpreted differently.
 
-[f] 'Calling Address' contains the base address of  the  node  sending  the
+[f] 'Frame Type' is a 8 bit value containing the type of the frame:
+    - `KEYSHARE` (00h)
+
+[g] 'Calling Address' contains the base address of  the  node  sending  the
 frame. It is known that only  25  bits  are  required,  but  4  bytes  were
 selected for ease of use; to reduce the amount of bit manipulation.
 
-[g] 'Nonce' contains a random 8 byte value used for session key derivation.
+[h] 'Nonce' contains a random 8 byte value used for session key derivation.
 Each side generates their own random nonce using a CRNG.
 
-[h] 'Node Name' is a 16 byte area for  the  sending  node  to  place  their
+[i] 'Node Name' is a 16 byte area for  the  sending  node  to  place  their
 device name or preferably the serial number. This is an ASCII string up  to
 16 characters, it can be shortened to any length using  a  null  terminator
 after the last character. This means that a "ABC\0" will be interpreted  as
@@ -98,7 +101,7 @@ a 3-character name. If the node  selects  a  16  character  name,  no  null
 terminator must be used. This is  used  for  the  cryptographic  signature,
 meaning it may not be modified once defined.
 
-[i] 'ECC Public Key' is the public key component of the  unique  Curve25519
+[j] 'ECC Public Key' is the public key component of the  unique  Curve25519
 key pair generated for each node, used for X25519.
 
 
@@ -199,3 +202,44 @@ HKDF function used is defined in RFC 5869, with Blake2s as  the  underlying
 HMAC function defined in RFC 7693. Note that the basic,  non-keyed  version
 of Blake2s is used and the HMAC functionality is provided by  HMAC  defined
 in RFC 2104.
+
+
+4. Closing a session
+--------------------
+
+[a] When a side wants to close a connection, it may send a LINKSTOP message
+to the control port of the other side. The contents are the following::
+
+     0      7 8     15 16    23 24    31 b
+    +--------+--------+--------+--------+ 0 B
+    |Ver|Port| Flags  | User F.| F. Type|
+    +--------+--------+--------+--------+ 4 B
+    | Calling Address                   |
+    +--------+--------+--------+--------+ 8 B
+    | Reason | (resv, must be 0)        |
+    +--------+                          +
+    |                                   |
+    +--------+--------+--------+--------+ 16 B
+    |                                   |
+    | Node Name                         |
+    |                                   |
+    |                                   |
+    +--------+--------+--------+--------+ 32 B
+    |                                   |
+    |                                   |
+    |                                   |
+    | ECC Public Key                    |
+    |                                   |
+    |                                   |
+    |                                   |
+    |                                   |
+    +--------+--------+--------+--------+ 64 B
+
+[b] 'Frame type' is set to `LINKSTOP` (01h).
+
+[c] All previously named flags adhere to the  same  rules.  The  new  field
+compared to the KEYSHARE frame is 'Reason'. This will tell the  other  side
+why the node wants to close a connection. The supported values are:
+    - `END` (00h) regular end connection, no errors,
+    - `BADDECRYPT` (01h) node failed to decrypt frame within N counters.
+
