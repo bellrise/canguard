@@ -13,47 +13,25 @@
 #define PIN_CAN_RX 1
 #define CAN_SPEED  250'000
 
-static inline int dlc_to_len(int dlc)
-{
-        static int len_table[16] = {1,  2,  3,  4,  5,  6,  7, 8,
-                                    12, 16, 20, 24, 32, 48, 64};
-        assert(dlc <= 15);
-        return len_table[dlc];
-}
-
-static inline int len_to_dlc(int len)
-{
-        if (len <= 8)
-                return len;
-        if (len <= 12)
-                return 9;
-        if (len <= 16)
-                return 10;
-        if (len <= 20)
-                return 11;
-        if (len <= 24)
-                return 12;
-        if (len <= 32)
-                return 13;
-        if (len <= 48)
-                return 14;
-        return 15;
-}
-
 static bool IRAM_ATTR can_callback(twai_node_handle_t twai_node,
                                    const twai_rx_done_event_data_t *, void *arg)
 {
-        struct program *self = arg;
-        struct can_frame frame;
-        twai_frame_t twai_frame;
+        struct program *self    = arg;
+        struct can_frame frame  = {0};
+        twai_frame_t twai_frame = {0};
+        BaseType_t woken        = pdFALSE;
         uint32_t port;
 
         twai_frame.buffer     = frame.msg;
         twai_frame.buffer_len = 64;
 
         if (!twai_node_receive_from_isr(twai_node, &twai_frame)) {
+                if (twai_frame.header.rtr)
+                        return false;
                 frame.id  = twai_frame.header.id;
-                frame.len = dlc_to_len(twai_frame.header.dlc);
+                frame.len = twaifd_dlc2len(twai_frame.header.dlc);
+                if (!twai_frame.header.fdf && frame.len > 8)
+                        frame.len = 8;
 
                 /* If we receive a frame on our CANguard addresses, place it on
                    the matching queue. This is so the CANguard interface can
@@ -63,17 +41,22 @@ static bool IRAM_ATTR can_callback(twai_node_handle_t twai_node,
                     && frame.id <= self->canguard_iface.node.addr + 15)
                 {
                         port = frame.id - self->canguard_iface.node.addr;
-                        xQueueSendFromISR(self->canguard_recv_queue[port],
-                                          &frame, 0);
-                        return false;
+                        if (xQueueSendFromISR(self->canguard_recv_queue[port],
+                                              &frame, &woken)
+                            == pdTRUE)
+                                xSemaphoreGiveFromISR(self->event_ready,
+                                                      &woken);
+                        return woken == pdTRUE;
                 }
 
                 /* Otherwise, just push it to the standard CAN queue. */
 
-                xQueueSendFromISR(self->can_recv_queue, &frame, 0);
+                if (xQueueSendFromISR(self->can_recv_queue, &frame, &woken)
+                    == pdTRUE)
+                        xSemaphoreGiveFromISR(self->event_ready, &woken);
         }
 
-        return false;
+        return woken == pdTRUE;
 }
 
 int setup_can_bus(struct program *self)
@@ -87,15 +70,19 @@ int setup_can_bus(struct program *self)
 
         self->can_recv_queue =
             xQueueCreate(self->can_recv_queue_depth, sizeof(struct can_frame));
-        xQueueAddToSet(self->can_recv_queue, self->all_event_queues);
+        if (!self->can_recv_queue)
+                return ESP_ERR_NO_MEM;
         for (int i = 0; i < 16; i++) {
                 self->canguard_recv_queue[i] = xQueueCreate(
                     self->canguard_recv_queue_depth, sizeof(struct can_frame));
-                xQueueAddToSet(self->canguard_recv_queue[i],
-                               self->all_event_queues);
+                if (!self->canguard_recv_queue[i])
+                        return ESP_ERR_NO_MEM;
         }
 
-        setup_canguard(&self->canguard_iface, self, CONFIG_CANGUARD_NODE_ID);
+        err = setup_canguard(&self->canguard_iface, self,
+                             CONFIG_CANGUARD_NODE_ID);
+        if (err)
+                return err;
 
         memset(&config, 0, sizeof(config));
         config.io_cfg.tx                = PIN_CAN_TX;
@@ -122,26 +109,32 @@ int setup_can_bus(struct program *self)
         return 0;
 }
 
-int canfd_raw_send(struct program *self, struct can_frame *frame,
-                   int timeout_ms)
+int canfd_raw_send(struct program *self, struct can_frame *frame)
 {
-        twai_frame_t msg;
+        twai_frame_t msg = {0};
+        uint8_t data[64] = {0};
         int err;
 
-        msg.header.id         = frame->id;
-        msg.header.brs        = 1;
-        msg.header.ide        = 1;
-        msg.header.fdf        = 1;
-        msg.header.dlc        = len_to_dlc(frame->len);
-        msg.buffer            = frame->msg;
-        msg.buffer_len        = dlc_to_len(len_to_dlc(frame->len));
-        msg.tx_queue_priority = 0;
+        if (!frame || frame->len > 64 || frame->id > 0x1fffffff)
+                return ESP_ERR_INVALID_ARG;
 
-        err = twai_node_transmit(self->can_iface, &msg, timeout_ms);
-        if (err)
-                return err;
+        memcpy(data, frame->msg, frame->len);
+        msg.header.id  = frame->id;
+        msg.header.brs = 1;
+        msg.header.ide = 1;
+        msg.header.fdf = 1;
+        msg.header.dlc = twaifd_len2dlc(frame->len);
+        msg.buffer     = data;
+        msg.buffer_len = twaifd_dlc2len(msg.header.dlc);
 
-        return twai_node_transmit_wait_all_done(self->can_iface, timeout_ms);
+        err = twai_node_transmit(self->can_iface, &msg, -1);
+        if (!err) {
+                /* Even an infinite wait can fail on bus-off. Do not return
+                   with the driver still holding pointers into this stack. */
+                ESP_ERROR_CHECK(
+                    twai_node_transmit_wait_all_done(self->can_iface, -1));
+        }
+        return err;
 }
 
 int canfd_raw_recv(struct program *self, struct can_frame *frame,

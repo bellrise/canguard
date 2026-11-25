@@ -1,3 +1,4 @@
 *.o
-vcan/vcan
+sdkconfig.*
+vnode/vnode
 compile_flags.txt

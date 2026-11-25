@@ -2,24 +2,119 @@
    Copyright (c) 2026 bellrise */
 
 #include "shared.h"
+#include <aes.h>
+#include <blake2.h>
 #include <bootloader_random.h>
 #include <c25519.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include <string.h>
 
-#define TAG "CANguard"
+#define TAG           "CANguard"
+#define REPLY_TIMEOUT 500
 
 #define BASE_ADDR(ADDR) ((ADDR) & ~0xf)
 
-int canguard_send(struct canguard_interface *self, struct can_frame *frame)
+static int valid_base_addr(uint32_t addr)
 {
-        return ESP_ERR_NOT_ALLOWED;
+        return addr >= 0x100 && addr <= 0x1ffffff0 && !(addr & 0xf);
 }
 
-static int canguard_recv_on_port(struct canguard_interface *self,
-                                 struct can_frame *frame, uint32_t port,
-                                 int timeout_ms)
+static void put_be32(uint8_t *out, uint32_t value)
+{
+        for (int i = 0; i < 4; i++)
+                out[i] = value >> (24 - i * 8);
+}
+
+int canguard_send(struct canguard_interface *self, struct can_frame *frame)
+{
+        struct canguard_session *session;
+        struct can_frame msg;
+        struct aes_ctx aes;
+        uint8_t blocks[64];
+        uint8_t tag_data[72];
+        uint32_t len;
+        int err;
+
+        if (!frame || frame->len < 1 || frame->len > 60
+            || frame->id > 0x1fffffff)
+        {
+                return ESP_ERR_INVALID_ARG;
+        }
+
+        session = NULL;
+
+        for (int i = 0; i < 15; i++) {
+                if (self->slots[i] != SLOT_LINK)
+                        continue;
+                if (frame->id != self->sessions[i].peer_addr
+                    && frame->id != BASE_ADDR(self->sessions[i].peer_addr))
+                        continue;
+
+                session = &self->sessions[i];
+                break;
+        }
+
+        if (!session || session->send_counter > UINT32_MAX - 4)
+                return ESP_ERR_INVALID_STATE;
+
+        /* Pad before encryption to keep the tag at the end of the CAN-FD
+           payload. The wire format does not carry the original length. */
+
+        memset(&msg, 0, sizeof(msg));
+        msg.id  = session->peer_addr;
+        msg.len = twaifd_dlc2len(twaifd_len2dlc(frame->len + 4));
+        len     = msg.len - 4;
+        memcpy(msg.msg, frame->msg, frame->len);
+
+        memset(blocks, 0, sizeof(blocks));
+        aes_init(&aes, session->send_dkey);
+
+        for (int i = 0; i < 4; i++) {
+                put_be32(blocks + i * 16 + 12, session->send_counter + i);
+                aes_encrypt(&aes, blocks + i * 16);
+        }
+
+        for (uint32_t i = 0; i < len; i++)
+                msg.msg[i] ^= blocks[i];
+
+        memset(tag_data, 0, sizeof(tag_data));
+        put_be32(tag_data, msg.id);
+        put_be32(tag_data + 4, len);
+        put_be32(tag_data + 8, session->send_counter);
+        memcpy(tag_data + 12, msg.msg, len);
+
+        err = blake2s(msg.msg + len, 4, tag_data, 72, session->send_mkey, 32);
+        if (err)
+                return ESP_FAIL;
+
+        /* Reserve these counters before submitting the encrypted frame. */
+        session->send_counter += 4;
+
+        return canfd_raw_send(self->program, &msg);
+}
+
+static int validate_keyshare(const struct can_frame *msg)
+{
+        struct canguard_keyshare ks;
+
+        if (msg->len != sizeof(ks))
+                return ESP_ERR_INVALID_SIZE;
+        memcpy(&ks, msg->msg, sizeof(ks));
+        if ((ks.ver_port >> 4) != CANGUARD_VER)
+                return ESP_ERR_INVALID_VERSION;
+        if (ks.frame_type != CANGUARD_KEYSHARE || !(ks.ver_port & 0xf)
+            || !valid_base_addr(ks.addr))
+                return ESP_ERR_INVALID_RESPONSE;
+        /* Signature exchange is not implemented by this endpoint yet. */
+        if (ks.flags)
+                return ESP_ERR_NOT_SUPPORTED;
+        return ESP_OK;
+}
+
+static int canguard_recv_raw_on_port(struct canguard_interface *self,
+                                     struct can_frame *frame, uint32_t port,
+                                     int timeout_ms)
 {
         assert(port < 16);
 
@@ -38,28 +133,129 @@ static int canguard_recv_on_port(struct canguard_interface *self,
         }
 }
 
-int canguard_recv_from(struct canguard_interface *self, struct can_frame *frame,
-                       uint32_t peer, int timeout_ms)
+static int canguard_recv_raw_from(struct canguard_interface *self,
+                                  struct can_frame *frame, uint32_t peer,
+                                  int timeout_ms)
 {
         for (int i = 0; i < 15; i++) {
                 if (self->slots[i] != SLOT_LINK)
                         continue;
-                if (peer == BASE_ADDR(self->sessions[i].peer_addr))
-                        return canguard_recv_on_port(self, frame, i + 1,
-                                                     timeout_ms);
+                if (peer == self->sessions[i].peer_addr
+                    || peer == BASE_ADDR(self->sessions[i].peer_addr))
+                        return canguard_recv_raw_on_port(self, frame, i + 1,
+                                                         timeout_ms);
         }
 
         return ESP_ERR_INVALID_STATE;
 }
 
-int canguard_recv_any(struct canguard_interface *self, struct can_frame *frame)
+static int decrypt_frame(struct canguard_interface *self,
+                         struct can_frame *frame)
 {
-        for (int i = 1; i < 16; i++) {
-                if (xQueueReceive(self->program->canguard_recv_queue[i], frame,
-                                  0))
-                        return 1;
+        struct canguard_session *session;
+        struct aes_ctx aes;
+        uint8_t tag_data[72];
+        uint8_t tag[4];
+        uint8_t blocks[64];
+        uint8_t diff;
+        uint32_t port;
+        uint32_t counter;
+        uint32_t len;
+        int err;
+
+        if (frame->len < 5 || frame->len > 64)
+                return ESP_ERR_INVALID_SIZE;
+        if (frame->id <= self->node.addr || frame->id > self->node.addr + 15)
+                return ESP_ERR_INVALID_ARG;
+        port = frame->id - self->node.addr;
+        if (self->slots[port - 1] != SLOT_LINK)
+                return ESP_ERR_INVALID_STATE;
+        session = &self->sessions[port - 1];
+        len     = frame->len - 4;
+
+        ESP_LOGI(TAG, "Encrypted message from 0x%x of length %d with:",
+                 session->peer_addr, frame->len);
+        ESP_LOG_BUFFER_HEX(TAG, frame->msg, frame->len);
+
+        memset(tag_data, 0, sizeof(tag_data));
+        put_be32(tag_data, frame->id);
+        put_be32(tag_data + 4, len);
+        memcpy(tag_data + 12, frame->msg, len);
+
+        /* Search forward after packet loss, but only commit a counter after
+           authentication. Rejected frames must not move the receive window. */
+        counter = session->recv_counter;
+        for (int skipped = 0; skipped <= CANGUARD_SKIP_COUNTERS; skipped++) {
+                if (counter > UINT32_MAX - 4)
+                        return ESP_ERR_INVALID_STATE;
+                put_be32(tag_data + 8, counter);
+                err = blake2s(tag, sizeof(tag), tag_data, sizeof(tag_data),
+                              session->recv_mkey, 32);
+                if (err)
+                        return ESP_FAIL;
+                diff = 0;
+                for (int i = 0; i < 4; i++)
+                        diff |= tag[i] ^ frame->msg[len + i];
+                if (!diff)
+                        break;
+                if (skipped == CANGUARD_SKIP_COUNTERS)
+                        return ESP_ERR_INVALID_MAC;
+                counter += 4;
         }
 
+        memset(blocks, 0, sizeof(blocks));
+        aes_init(&aes, session->recv_dkey);
+        for (int i = 0; i < 4; i++) {
+                put_be32(blocks + i * 16 + 12, counter + i);
+                aes_encrypt(&aes, blocks + i * 16);
+        }
+        for (uint32_t i = 0; i < len; i++)
+                frame->msg[i] ^= blocks[i];
+        memset(frame->msg + len, 0, sizeof(frame->msg) - len);
+        frame->len            = len;
+        frame->id             = session->peer_addr;
+        session->recv_counter = counter + 4;
+        return 0;
+}
+
+int canguard_recv_from(struct canguard_interface *self, struct can_frame *frame,
+                       uint32_t peer, int timeout_ms)
+{
+        struct can_frame msg;
+        int err;
+
+        if (!frame || timeout_ms < -1)
+                return ESP_ERR_INVALID_ARG;
+        err = canguard_recv_raw_from(self, &msg, peer, timeout_ms);
+        if (err)
+                return err;
+        err = decrypt_frame(self, &msg);
+        if (err)
+                return err;
+        *frame = msg;
+        return 0;
+}
+
+int canguard_recv_any(struct canguard_interface *self, struct can_frame *frame)
+{
+        struct can_frame msg;
+        int err;
+
+        assert(frame);
+        for (int i = 1; i < 16; i++) {
+                while (xQueueReceive(self->program->canguard_recv_queue[i],
+                                     &msg, 0))
+                {
+                        err = decrypt_frame(self, &msg);
+                        if (err) {
+                                ESP_LOGW(TAG, "Dropped frame on port %d: %s", i,
+                                         esp_err_to_name(err));
+                                continue;
+                        }
+                        *frame = msg;
+                        return 1;
+                }
+        }
         return 0;
 }
 
@@ -147,16 +343,18 @@ static int make_session_keys(struct canguard_interface *self,
                           (uint8_t *) recv_mkey_info,
                           strlen((char *) recv_mkey_info));
 
-        ESP_LOGD(TAG, "session ecdh:");
-        ESP_LOG_BUFFER_HEX_LEVEL(TAG, ecdh_key, 32, ESP_LOG_DEBUG);
+        ESP_LOGI(TAG, "session ecdh:");
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, ecdh_key, 32, ESP_LOG_INFO);
 
         return 0;
 }
 
-static void free_session(struct canguard_interface *self, uint32_t slot)
+static void free_session(struct canguard_interface *self, uint32_t port)
 {
-        memset(&self->sessions[slot], 0, sizeof(struct canguard_session));
-        self->slots[slot] = SLOT_FREE;
+        assert(port >= 1 && port <= 15);
+        memset(&self->sessions[port - 1], 0, sizeof(struct canguard_session));
+        self->slots[port - 1] = SLOT_FREE;
+        xQueueReset(self->program->canguard_recv_queue[port]);
 }
 
 int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
@@ -168,6 +366,9 @@ int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
         int local_port;
         int remote_port;
         int err;
+
+        if (!valid_base_addr(peer) || peer == self->node.addr)
+                return ESP_ERR_INVALID_ARG;
 
         session = alloc_session(self, &local_port);
         if (!session)
@@ -181,13 +382,17 @@ int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
         fill_keyshare_data(self, session, msg.msg, local_port, local_nonce);
         msg.id  = peer;
         msg.len = 64;
-        canfd_raw_send(self->program, &msg, -1);
+        err     = canfd_raw_send(self->program, &msg);
+        if (err) {
+                free_session(self, local_port);
+                return err;
+        }
 
         ESP_LOGI(TAG, "Sent KEYSHARE to 0x%x, waiting for reply on port %d",
                  peer, local_port);
 
-        /* Wait for reply for a max of 100ms. */
-        err = canguard_recv_on_port(self, &msg, local_port, 100);
+        /* Wait for the peer KEYSHARE reply. */
+        err = canguard_recv_raw_on_port(self, &msg, local_port, REPLY_TIMEOUT);
         if (err) {
                 ESP_LOGE(TAG,
                          "Timed-out when waiting for KEYSHARE reply from 0x%x",
@@ -196,6 +401,11 @@ int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
                 return err;
         }
 
+        err = validate_keyshare(&msg);
+        if (err) {
+                free_session(self, local_port);
+                return err;
+        }
         remote_ks = (struct canguard_keyshare *) msg.msg;
 
         if ((remote_ks->ver_port >> 4) != CANGUARD_VER) {
@@ -236,7 +446,11 @@ int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
         esp_fill_random(msg.msg, 8);
         msg.id  = session->peer_addr;
         msg.len = 8;
-        canguard_send(self, &msg);
+        err     = canguard_send(self, &msg);
+        if (err) {
+                free_session(self, local_port);
+                return err;
+        }
 
         ESP_LOGI(TAG, "Link established 0x%x:%d <-> 0x%x:%d", self->node.addr,
                  local_port, peer, remote_port);
@@ -284,22 +498,23 @@ static int canguard_accept(struct canguard_interface *self,
         fill_keyshare_data(self, session, msg.msg, local_port, local_nonce);
         msg.id  = session->peer_addr;
         msg.len = 64;
-        canfd_raw_send(self->program, &msg, -1);
+        err     = canfd_raw_send(self->program, &msg);
+        if (err) {
+                free_session(self, local_port);
+                return err;
+        }
 
         ESP_LOGI(TAG,
                  "Sent KEYSHARE as reply to 0x%x, waiting for reply on port %d",
                  session->peer_addr, local_port);
 
-        err = canguard_recv_on_port(self, &msg, local_port, 100);
+        err = canguard_recv_from(self, &msg, session->peer_addr, REPLY_TIMEOUT);
         if (err) {
-                ESP_LOGE(TAG,
-                         "Timed-out when waiting for KEYSHARE reply from 0x%x",
-                         session->peer_addr);
+                ESP_LOGE(TAG, "Confirmation from 0x%x failed: %s",
+                         session->peer_addr, esp_err_to_name(err));
                 free_session(self, local_port);
                 return err;
         }
-
-        /* TODO: validate MAC in order to confirm session. */
 
         ESP_LOGI(TAG, "Link established 0x%x:%d <-> 0x%x:%d", self->node.addr,
                  local_port, session->peer_addr & ~(0xf), remote_port);
@@ -314,13 +529,20 @@ static int canguard_linkstop(struct canguard_interface *self,
         int local_port;
 
         ls         = (struct canguard_linkstop *) msg->msg;
-        local_port = (msg->id & 0xf);
+        local_port = ls->ver_port & 0xf;
+        if (!local_port || !valid_base_addr(ls->addr))
+                return ESP_ERR_INVALID_RESPONSE;
+        if (ls->flags)
+                return ESP_ERR_NOT_SUPPORTED;
 
-        if (self->slots[local_port] == SLOT_FREE) {
+        if (self->slots[local_port - 1] == SLOT_FREE) {
                 ESP_LOGD(TAG, "Peer 0x%x tried to stop link on empty slot %d",
                          ls->addr, local_port);
                 return 0;
         }
+
+        if (BASE_ADDR(self->sessions[local_port - 1].peer_addr) != ls->addr)
+                return ESP_ERR_INVALID_RESPONSE;
 
         ESP_LOGI(TAG, "Peer 0x%x disconnected because with reason %d", ls->addr,
                  ls->reason);
@@ -335,31 +557,36 @@ static int canguard_linkstop(struct canguard_interface *self,
 static int canguard_ingest(struct canguard_interface *self,
                            struct can_frame *msg)
 {
-        struct canguard_keyshare *remote_ks;
+        int err;
 
-        remote_ks = (struct canguard_keyshare *) msg->msg;
-
-        if ((remote_ks->ver_port >> 4) != CANGUARD_VER) {
-                ESP_LOGE(TAG, "Invalid version in KEYSHARE header: %d",
-                         remote_ks->ver_port >> 4);
+        if (msg->len < 4 || msg->len > 64)
+                return ESP_ERR_INVALID_SIZE;
+        if ((msg->msg[0] >> 4) != CANGUARD_VER)
                 return ESP_ERR_INVALID_VERSION;
+        if (msg->msg[3] == CANGUARD_KEYSHARE) {
+                err = validate_keyshare(msg);
+                if (err)
+                        return err;
+                return canguard_accept(self,
+                                       (struct canguard_keyshare *) msg->msg);
         }
-
-        /* Someone either wants to connect or close the connection. */
-
-        if (remote_ks->frame_type == CANGUARD_KEYSHARE)
-                return canguard_accept(self, remote_ks);
-        if (remote_ks->frame_type == CANGUARD_LINKSTOP)
+        if (msg->msg[3] == CANGUARD_LINKSTOP) {
+                if (msg->len != sizeof(struct canguard_linkstop))
+                        return ESP_ERR_INVALID_SIZE;
                 return canguard_linkstop(self, msg);
-
-        return 0;
+        }
+        return ESP_ERR_NOT_SUPPORTED;
 }
 
 void canguard_consume_control_message(struct program *self)
 {
         struct can_frame msg;
-        if (xQueueReceive(self->canguard_recv_queue[0], &msg, 0))
-                canguard_ingest(&self->canguard_iface, &msg);
+        if (xQueueReceive(self->canguard_recv_queue[0], &msg, 0)) {
+                int err = canguard_ingest(&self->canguard_iface, &msg);
+                if (err)
+                        ESP_LOGW(TAG, "Control message failed: %s",
+                                 esp_err_to_name(err));
+        }
 }
 
 extern const uint8_t esp_key_start[] asm("_binary_esp_key_start");
@@ -368,6 +595,8 @@ extern const uint8_t esp_key_end[] asm("_binary_esp_key_end");
 int setup_canguard(struct canguard_interface *self, struct program *program,
                    uint32_t base_addr)
 {
+        if (!valid_base_addr(base_addr))
+                return ESP_ERR_INVALID_ARG;
         memset(self, 0, sizeof(*self));
 
         /* The private node key comes from the esp.key file by EMBED_FILES. */

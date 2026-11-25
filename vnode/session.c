@@ -61,7 +61,7 @@ int frame_encrypt(struct session *con, uint8_t *out, uint8_t *text, int textlen)
         tag_data.textlen  = htobe32(textlen);
         tag_data.block_id = htobe32(con->send_counter);
         memcpy(tag_data.cipher, cipher, textlen);
-        blake2s(auth_tag, 4, &tag_data, 68, con->send_mkey, 32);
+        blake2s(auth_tag, 4, &tag_data, 72, con->send_mkey, 32);
 
         /* Increment frame counter by 4 blocks. */
         con->send_counter += 4;
@@ -115,7 +115,7 @@ int frame_decrypt(struct session *con, uint8_t *out, uint8_t *cipher,
         tag_data.textlen  = htobe32(cipherlen - 4);
         tag_data.block_id = htobe32(con->recv_counter);
         memcpy(tag_data.cipher, cipher, cipherlen - 4);
-        blake2s(auth_tag, 4, &tag_data, 68, con->recv_mkey, 32);
+        blake2s(auth_tag, 4, &tag_data, 72, con->recv_mkey, 32);
 
         /* Increment frame counter by 4 blocks. */
         con->recv_counter += 4;

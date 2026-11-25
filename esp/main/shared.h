@@ -7,6 +7,8 @@
 # include <canguard.h>
 # include <esp_twai.h>
 # include <freertos/FreeRTOS.h>
+# include <freertos/queue.h>
+# include <freertos/semphr.h>
 # include <stddef.h>
 # include <stdint.h>
 
@@ -23,7 +25,7 @@ struct canguard_interface
 
 struct program
 {
-        QueueSetHandle_t all_event_queues;
+        SemaphoreHandle_t event_ready;
         QueueHandle_t button_event_queue;
         uint64_t last_button_press;
         int can_recv_queue_depth;
@@ -48,8 +50,7 @@ void handle_action_button_press(struct program *self);
 /* can.c */
 int setup_can_bus(struct program *self);
 void handle_can_frame(struct program *self);
-int canfd_raw_send(struct program *self, struct can_frame *frame,
-                   int timeout_ms);
+int canfd_raw_send(struct program *self, struct can_frame *frame);
 int canfd_raw_recv(struct program *self, struct can_frame *frame,
                    int timeout_ms);
 
@@ -58,8 +59,14 @@ int canguard_keyshare(struct canguard_interface *iface, uint32_t peer);
 int setup_canguard(struct canguard_interface *iface, struct program *program,
                    uint32_t base_addr);
 int canguard_send(struct canguard_interface *iface, struct can_frame *frame);
+/* Receive authenticated plaintext from a peer base or full address.
+   Returns 0 or an ESP error; timeout_ms is -1 for forever, 0 for polling.
+   On success frame.id is the peer's full address; frame.len includes padding.
+   On error the output frame is unchanged. */
 int canguard_recv_from(struct canguard_interface *iface,
                        struct can_frame *frame, uint32_t peer, int timeout_ms);
+/* Poll all data ports: 1 for authenticated plaintext, 0 if none is available.
+   Invalid frames are discarded. Output fields follow canguard_recv_from. */
 int canguard_recv_any(struct canguard_interface *iface,
                       struct can_frame *frame);
 void canguard_consume_control_message(struct program *self);

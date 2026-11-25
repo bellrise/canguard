@@ -39,39 +39,40 @@ static void print_chip_info()
 
 void app_main(void)
 {
-        QueueSetMemberHandle_t ready;
-        struct program self;
+        static struct program self;
         struct can_frame msg;
+        int pressed;
+        int err;
 
         print_chip_info();
 
         memset(&self, 0, sizeof(self));
-        self.all_event_queues = xQueueCreateSet(256);
-
-        setup_action_button(&self, PIN_BUTTON);
-        setup_can_bus(&self);
+        self.event_ready = xSemaphoreCreateBinary();
+        ESP_ERROR_CHECK(self.event_ready ? ESP_OK : ESP_ERR_NO_MEM);
+        ESP_ERROR_CHECK(setup_action_button(&self, PIN_BUTTON));
+        ESP_ERROR_CHECK(setup_can_bus(&self));
 
         /* Initialize a connection to the peer, or wait. */
 
         if (CONFIG_CANGUARD_PEER_ID > CONFIG_CANGUARD_NODE_ID) {
-                canguard_keyshare(&self.canguard_iface,
-                                  CONFIG_CANGUARD_PEER_ID);
+                err = canguard_keyshare(&self.canguard_iface,
+                                        CONFIG_CANGUARD_PEER_ID);
+                if (err)
+                        ESP_LOGE(TAG, "Initial keyshare failed: %s",
+                                 esp_err_to_name(err));
         }
 
         /* Wait in a loop for any event. */
 
         while (1) {
-                ready =
-                    xQueueSelectFromSet(self.all_event_queues, portMAX_DELAY);
+                xSemaphoreTake(self.event_ready, portMAX_DELAY);
 
                 /* Send a CAN frame when the button is pressed. */
-                if (ready == self.button_event_queue)
+                while (xQueueReceive(self.button_event_queue, &pressed, 0))
                         handle_action_button_press(&self);
 
                 /* We read some unencrypted CAN frame on our interface. */
-                if (ready == self.can_recv_queue
-                    && xQueueReceive(self.can_recv_queue, &msg, 0))
-                {
+                while (xQueueReceive(self.can_recv_queue, &msg, 0)) {
                         ESP_LOGD(TAG, "CAN frame from 0x%x of length %d with:",
                                  msg.id, msg.len);
                         ESP_LOG_BUFFER_HEX_LEVEL(TAG, msg.msg, msg.len,
@@ -79,7 +80,7 @@ void app_main(void)
                 }
 
                 /* If we got port 0, this is a CANguard control message. */
-                if (ready == self.canguard_recv_queue[0])
+                while (uxQueueMessagesWaiting(self.canguard_recv_queue[0]))
                         canguard_consume_control_message(&self);
 
                 /* Collect messages from all the other ports. */
@@ -88,7 +89,8 @@ void app_main(void)
                             TAG,
                             "CANguard message from 0x%x of length %d with:",
                             msg.id, msg.len);
-                        ESP_LOG_BUFFER_HEX(TAG, msg.msg, msg.len);
+                        ESP_LOG_BUFFER_HEXDUMP(TAG, msg.msg, msg.len,
+                                               ESP_LOG_INFO);
                 }
         }
 }

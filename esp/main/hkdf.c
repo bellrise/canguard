@@ -69,7 +69,7 @@ int hkdf_hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *key, size_t keylen,
         memcpy(expandbuf, info, infolen);
         expandbuf[infolen] = 0x01;
 
-        if (hmac_blake2s(hmac, 32, prk, outlen, expandbuf, infolen + 1))
+        if (hmac_blake2s(hmac, 32, prk, sizeof(prk), expandbuf, infolen + 1))
                 return EINVAL;
 
         memcpy(out, hmac, outlen);
