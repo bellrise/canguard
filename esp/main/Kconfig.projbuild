@@ -1,0 +1,11 @@
+menu "CANguard"
+    config CANGUARD_NODE_ID
+        hex "Node Base ID"
+        range 0x100 0x1FFFFFFF
+        default 0x15000000
+
+    config CANGUARD_PEER_ID
+        hex "Peer Base ID"
+        range 0x100 0x1FFFFFFF
+        default 0x15000010
+endmenu

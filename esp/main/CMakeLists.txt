@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "button.c"
+        "can.c"
+        "canguard.c"
+        "hkdf.c"
+        "main.c"
+        "../../lib/aes/aes.c"
+        "../../lib/blake2s/blake2s.c"
+        "../../lib/c25519/src/c25519.c"
+        "../../lib/c25519/src/f25519.c"
+    INCLUDE_DIRS
+        "."
+        "../../include"
+        "../../lib/aes"
+        "../../lib/blake2s"
+        "../../lib/c25519/src"
+    EMBED_FILES
+        "esp.key"
+)

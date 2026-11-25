@@ -4,6 +4,7 @@
 #ifndef CANGUARD_H
 # define CANGUARD_H 1
 
+# include <stddef.h>
 # include <stdint.h>
 
 /* This header contains C definitions for the CANguard protocol. When talking
@@ -62,6 +63,26 @@ struct canguard_linkstop
         uint8_t reason;     /* Error reason. */
         uint8_t resv[7];    /* Zeroed data. */
         uint8_t mac[4];     /* Authentication tag. */
+};
+
+struct canguard_node
+{
+        uint8_t name[16]; /* Name of node. */
+        uint8_t key[32];  /* Private key. */
+        uint8_t pub[32];  /* Public key. */
+        uint8_t sig[64];  /* Public key signature. */
+        uint32_t addr;    /* Base node address. */
+};
+
+struct canguard_session
+{
+        uint8_t send_dkey[32]; /* Data send. */
+        uint8_t recv_dkey[32]; /* Data recv. */
+        uint8_t send_mkey[32]; /* Auth send. */
+        uint8_t recv_mkey[32]; /* Auth recv. */
+        uint32_t send_counter;
+        uint32_t recv_counter;
+        uint32_t peer_addr; /* Peer node address. */
 };
 
 #endif /* CANGUARD_H */
