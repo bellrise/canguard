@@ -50,6 +50,7 @@ void handle_action_button_press(struct program *self);
 /* can.c */
 int setup_can_bus(struct program *self);
 void handle_can_frame(struct program *self);
+/* Wait up to TX_TIMEOUT for driver completion; success is not delivery ACK. */
 int canfd_raw_send(struct program *self, struct can_frame *frame);
 int canfd_raw_recv(struct program *self, struct can_frame *frame,
                    int timeout_ms);
