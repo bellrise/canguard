@@ -11,7 +11,7 @@
 #include <string.h>
 
 #define TAG           "CANguard"
-#define REPLY_TIMEOUT 500
+#define REPLY_TIMEOUT 1000
 
 #define BASE_ADDR(ADDR) ((ADDR) & ~0xf)
 
@@ -508,7 +508,11 @@ static int canguard_accept(struct canguard_interface *self,
                  "Sent KEYSHARE as reply to 0x%x, waiting for reply on port %d",
                  session->peer_addr, local_port);
 
-        err = canguard_recv_from(self, &msg, session->peer_addr, REPLY_TIMEOUT);
+        /* A reconnect may reuse a peer address held by an older session.
+           Wait on the port allocated for this handshake, not a peer lookup. */
+        err = canguard_recv_raw_on_port(self, &msg, local_port, REPLY_TIMEOUT);
+        if (!err)
+                err = decrypt_frame(self, &msg);
         if (err) {
                 ESP_LOGE(TAG, "Confirmation from 0x%x failed: %s",
                          session->peer_addr, esp_err_to_name(err));

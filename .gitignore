@@ -2,3 +2,4 @@
 sdkconfig.*
 vnode/vnode
 compile_flags.txt
+style.md

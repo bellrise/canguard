@@ -12,6 +12,7 @@
 #define PIN_CAN_TX 0
 #define PIN_CAN_RX 1
 #define CAN_SPEED  250'000
+#define BRS_SPEED  250'000
 
 static bool IRAM_ATTR can_callback(twai_node_handle_t twai_node,
                                    const twai_rx_done_event_data_t *, void *arg)
@@ -89,7 +90,7 @@ int setup_can_bus(struct program *self)
         config.io_cfg.rx                = PIN_CAN_RX;
         config.io_cfg.quanta_clk_out    = -1;
         config.io_cfg.bus_off_indicator = -1;
-        config.data_timing.bitrate      = CAN_SPEED * 8;
+        config.data_timing.bitrate      = BRS_SPEED;
         config.bit_timing.bitrate       = CAN_SPEED;
         config.tx_queue_depth           = 16;
 
@@ -120,7 +121,7 @@ int canfd_raw_send(struct program *self, struct can_frame *frame)
 
         memcpy(data, frame->msg, frame->len);
         msg.header.id  = frame->id;
-        msg.header.brs = 1;
+        msg.header.brs = 0;
         msg.header.ide = 1;
         msg.header.fdf = 1;
         msg.header.dlc = twaifd_len2dlc(frame->len);
