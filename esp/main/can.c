@@ -11,8 +11,6 @@
 #define TAG        "can"
 #define PIN_CAN_TX 0
 #define PIN_CAN_RX 1
-#define CAN_SPEED  250'000
-#define BRS_SPEED  250'000
 #define TX_TIMEOUT 1000
 #define TX_RETRANS 8
 

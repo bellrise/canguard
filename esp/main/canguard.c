@@ -8,6 +8,7 @@
 #include <c25519.h>
 #include <esp_log.h>
 #include <esp_random.h>
+#include <esp_timer.h>
 #include <string.h>
 
 #define TAG           "CANguard"
@@ -28,6 +29,27 @@ static void put_be32(uint8_t *out, uint32_t value)
 
 int canguard_send(struct canguard_interface *self, struct can_frame *frame)
 {
+        if (!frame || frame->len < 1 || frame->len > 60
+            || frame->id > 0x1fffffff)
+        {
+                return ESP_ERR_INVALID_ARG;
+        }
+
+        for (unsigned port = 1; port <= 15; port++) {
+                if (self->slots[port - 1] != SLOT_LINK)
+                        continue;
+                if (frame->id == self->sessions[port - 1].peer_addr
+                    || frame->id
+                           == BASE_ADDR(self->sessions[port - 1].peer_addr))
+                        return canguard_send_on_port(self, port, frame);
+        }
+
+        return ESP_ERR_INVALID_STATE;
+}
+
+int canguard_send_on_port(struct canguard_interface *self, unsigned port,
+                          struct can_frame *frame)
+{
         struct canguard_session *session;
         struct can_frame msg;
         struct aes_ctx aes;
@@ -36,26 +58,12 @@ int canguard_send(struct canguard_interface *self, struct can_frame *frame)
         uint32_t len;
         int err;
 
-        if (!frame || frame->len < 1 || frame->len > 60
-            || frame->id > 0x1fffffff)
-        {
+        if (!frame || frame->len < 1 || frame->len > 60 || !port || port > 15)
                 return ESP_ERR_INVALID_ARG;
-        }
-
-        session = NULL;
-
-        for (int i = 0; i < 15; i++) {
-                if (self->slots[i] != SLOT_LINK)
-                        continue;
-                if (frame->id != self->sessions[i].peer_addr
-                    && frame->id != BASE_ADDR(self->sessions[i].peer_addr))
-                        continue;
-
-                session = &self->sessions[i];
-                break;
-        }
-
-        if (!session || session->send_counter > UINT32_MAX - 4)
+        if (self->slots[port - 1] != SLOT_LINK)
+                return ESP_ERR_INVALID_STATE;
+        session = &self->sessions[port - 1];
+        if (session->send_counter > UINT32_MAX - 4)
                 return ESP_ERR_INVALID_STATE;
 
         /* Pad before encryption to keep the tag at the end of the CAN-FD
@@ -91,7 +99,10 @@ int canguard_send(struct canguard_interface *self, struct can_frame *frame)
         /* Reserve these counters before submitting the encrypted frame. */
         session->send_counter += 4;
 
-        return canfd_raw_send(self->program, &msg);
+        err = canfd_raw_send(self->program, &msg);
+        if (!err)
+                self->info[port - 1].tx_frames++;
+        return err;
 }
 
 static int validate_keyshare(const struct can_frame *msg)
@@ -215,6 +226,7 @@ static int decrypt_frame(struct canguard_interface *self,
         frame->len            = len;
         frame->id             = session->peer_addr;
         session->recv_counter = counter + 4;
+        self->info[port - 1].rx_frames++;
         return 0;
 }
 
@@ -353,27 +365,39 @@ static void free_session(struct canguard_interface *self, uint32_t port)
 {
         assert(port >= 1 && port <= 15);
         memset(&self->sessions[port - 1], 0, sizeof(struct canguard_session));
-        self->slots[port - 1] = SLOT_FREE;
+        self->slots[port - 1]                = SLOT_FREE;
+        self->info[port - 1].connected_since = 0;
+        self->info[port - 1].rx_frames       = 0;
+        self->info[port - 1].tx_frames       = 0;
         xQueueReset(self->program->canguard_recv_queue[port]);
 }
 
-int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
+static int keyshare_on_port(struct canguard_interface *self, uint32_t peer,
+                            int local_port)
 {
         struct canguard_session *session;
         struct canguard_keyshare *remote_ks;
         struct can_frame msg;
         uint8_t local_nonce[8];
-        int local_port;
         int remote_port;
         int err;
 
         if (!valid_base_addr(peer) || peer == self->node.addr)
                 return ESP_ERR_INVALID_ARG;
 
-        session = alloc_session(self, &local_port);
-        if (!session)
-                return ESP_ERR_NOT_ALLOWED;
-
+        if (local_port) {
+                if (local_port < 1 || local_port > 15
+                    || self->slots[local_port - 1] != SLOT_FREE)
+                        return ESP_ERR_INVALID_STATE;
+                self->slots[local_port - 1] = SLOT_LINK;
+                session                     = &self->sessions[local_port - 1];
+        } else {
+                session = alloc_session(self, &local_port);
+                if (!session)
+                        return ESP_ERR_NOT_ALLOWED;
+        }
+        memset(&self->info[local_port - 1], 0, sizeof(self->info[0]));
+        self->info[local_port - 1].peer_base = peer;
         memset(session, 0, sizeof(struct canguard_session));
         session->peer_addr = peer;
 
@@ -446,16 +470,69 @@ int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
         esp_fill_random(msg.msg, 8);
         msg.id  = session->peer_addr;
         msg.len = 8;
-        err     = canguard_send(self, &msg);
+        err     = canguard_send_on_port(self, local_port, &msg);
         if (err) {
                 free_session(self, local_port);
                 return err;
         }
 
+        self->info[local_port - 1].connected_since = esp_timer_get_time();
+
         ESP_LOGI(TAG, "Link established 0x%x:%d <-> 0x%x:%d", self->node.addr,
                  local_port, peer, remote_port);
 
         return 0;
+}
+
+int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
+{
+        return keyshare_on_port(self, peer, 0);
+}
+
+int canguard_disconnect(struct canguard_interface *self, unsigned port)
+{
+        struct canguard_linkstop stop = {0};
+        struct can_frame frame        = {0};
+        uint32_t peer;
+        int err;
+
+        if (!port || port > 15)
+                return ESP_ERR_INVALID_ARG;
+        if (self->slots[port - 1] != SLOT_LINK
+            || !self->info[port - 1].connected_since)
+                return ESP_ERR_INVALID_STATE;
+        peer            = self->sessions[port - 1].peer_addr;
+        stop.ver_port   = (CANGUARD_VER << 4) | (peer & 15);
+        stop.frame_type = CANGUARD_LINKSTOP;
+        stop.addr       = self->node.addr;
+        stop.reason     = CANGUARD_END;
+        /* Match the existing protocol: LINKSTOP authentication is not
+         * implemented. */
+        frame.id        = BASE_ADDR(peer);
+        frame.len       = sizeof(stop);
+        memcpy(frame.msg, &stop, sizeof(stop));
+        err = canfd_raw_send(self->program, &frame);
+        if (!err)
+                free_session(self, port);
+        return err;
+}
+
+int canguard_reconnect(struct canguard_interface *self, unsigned port)
+{
+        uint32_t peer;
+        int err;
+
+        if (!port || port > 15)
+                return ESP_ERR_INVALID_ARG;
+        peer = self->info[port - 1].peer_base;
+        if (!peer)
+                return ESP_ERR_INVALID_STATE;
+        if (self->slots[port - 1] != SLOT_FREE) {
+                err = canguard_disconnect(self, port);
+                if (err)
+                        return err;
+        }
+        return keyshare_on_port(self, peer, port);
 }
 
 static int canguard_accept(struct canguard_interface *self,
@@ -477,6 +554,9 @@ static int canguard_accept(struct canguard_interface *self,
                  "'%.16s' with public key:",
                  remote_ks->addr, local_port, remote_ks->name);
         ESP_LOG_BUFFER_HEX(TAG, remote_ks->pkey, 32);
+
+        memset(&self->info[local_port - 1], 0, sizeof(self->info[0]));
+        self->info[local_port - 1].peer_base = remote_ks->addr;
 
         /* Configure session with remote data and create session keys. */
 
@@ -519,6 +599,8 @@ static int canguard_accept(struct canguard_interface *self,
                 free_session(self, local_port);
                 return err;
         }
+
+        self->info[local_port - 1].connected_since = esp_timer_get_time();
 
         ESP_LOGI(TAG, "Link established 0x%x:%d <-> 0x%x:%d", self->node.addr,
                  local_port, session->peer_addr & ~(0xf), remote_port);

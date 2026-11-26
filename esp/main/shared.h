@@ -12,8 +12,19 @@
 # include <stddef.h>
 # include <stdint.h>
 
+# define CAN_SPEED 250000
+# define BRS_SPEED 250000
+
 # define SLOT_FREE 0
 # define SLOT_LINK 1
+
+struct canguard_slot_info
+{
+        uint32_t peer_base;
+        uint64_t connected_since;
+        uint32_t rx_frames;
+        uint32_t tx_frames;
+};
 
 struct canguard_interface
 {
@@ -21,6 +32,7 @@ struct canguard_interface
         struct canguard_node node;
         struct canguard_session sessions[15];
         int slots[15];
+        struct canguard_slot_info info[15];
 };
 
 struct program
@@ -71,6 +83,16 @@ int canguard_recv_from(struct canguard_interface *iface,
 int canguard_recv_any(struct canguard_interface *iface,
                       struct can_frame *frame);
 void canguard_consume_control_message(struct program *self);
+
+/* cli.c: input and all commands run in app_main, alongside CANguard. */
+int cli_init(void);
+void cli_poll(struct program *self);
+
+/* Operate on an exact local port, avoiding ambiguous peer lookups. */
+int canguard_send_on_port(struct canguard_interface *self, unsigned port,
+                          struct can_frame *frame);
+int canguard_disconnect(struct canguard_interface *self, unsigned port);
+int canguard_reconnect(struct canguard_interface *self, unsigned port);
 
 /* hkdf.c */
 int hmac_blake2s(uint8_t *out, size_t outlen, uint8_t *key, size_t keylen,

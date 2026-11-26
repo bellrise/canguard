@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "button.c"
         "can.c"
+        "cli.c"
         "canguard.c"
         "hkdf.c"
         "main.c"

@@ -42,7 +42,6 @@ void app_main(void)
         static struct program self;
         struct can_frame msg;
         int pressed;
-        int err;
 
         print_chip_info();
 
@@ -51,21 +50,16 @@ void app_main(void)
         ESP_ERROR_CHECK(self.event_ready ? ESP_OK : ESP_ERR_NO_MEM);
         ESP_ERROR_CHECK(setup_action_button(&self, PIN_BUTTON));
         ESP_ERROR_CHECK(setup_can_bus(&self));
-
-        /* Initialize a connection to the peer, or wait. */
-
-        if (CONFIG_CANGUARD_PEER_ID > CONFIG_CANGUARD_NODE_ID) {
-                err = canguard_keyshare(&self.canguard_iface,
-                                        CONFIG_CANGUARD_PEER_ID);
-                if (err)
-                        ESP_LOGE(TAG, "Initial keyshare failed: %s",
-                                 esp_err_to_name(err));
-        }
+        ESP_ERROR_CHECK(cli_init());
 
         /* Wait in a loop for any event. */
 
         while (1) {
-                xSemaphoreTake(self.event_ready, portMAX_DELAY);
+                /* Poll USB input in this task; no concurrent CANguard mutation.
+                 */
+                xSemaphoreTake(self.event_ready, pdMS_TO_TICKS(10));
+
+                cli_poll(&self);
 
                 /* Send a CAN frame when the button is pressed. */
                 while (xQueueReceive(self.button_event_queue, &pressed, 0))
