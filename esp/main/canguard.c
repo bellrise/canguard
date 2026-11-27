@@ -2,7 +2,7 @@
    Copyright (c) 2026 bellrise */
 
 #include "shared.h"
-#include <aes.h>
+#include <aes/esp_aes.h>
 #include <blake2.h>
 #include <bootloader_random.h>
 #include <esp_log.h>
@@ -52,7 +52,7 @@ int canguard_send_on_port(struct canguard_interface *self, unsigned port,
 {
         struct canguard_session *session;
         struct can_frame msg;
-        struct aes_ctx aes;
+        esp_aes_context aes;
         uint8_t blocks[64];
         uint8_t tag_data[72];
         uint32_t len;
@@ -76,12 +76,19 @@ int canguard_send_on_port(struct canguard_interface *self, unsigned port,
         memcpy(msg.msg, frame->msg, frame->len);
 
         memset(blocks, 0, sizeof(blocks));
-        aes_init(&aes, session->send_dkey);
+        esp_aes_init(&aes);
+        err = esp_aes_setkey(&aes, session->send_dkey, 256);
 
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; !err && i < 4; i++) {
                 put_be32(blocks + i * 16 + 12, session->send_counter + i);
-                aes_encrypt(&aes, blocks + i * 16);
+                err = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, blocks + i * 16,
+                                        blocks + i * 16);
         }
+
+        esp_aes_free(&aes);
+
+        if (err)
+                return ESP_FAIL;
 
         for (uint32_t i = 0; i < len; i++)
                 msg.msg[i] ^= blocks[i];
@@ -165,7 +172,7 @@ static int decrypt_frame(struct canguard_interface *self,
                          struct can_frame *frame)
 {
         struct canguard_session *session;
-        struct aes_ctx aes;
+        esp_aes_context aes;
         uint8_t tag_data[72];
         uint8_t tag[4];
         uint8_t blocks[64];
@@ -216,11 +223,18 @@ static int decrypt_frame(struct canguard_interface *self,
         }
 
         memset(blocks, 0, sizeof(blocks));
-        aes_init(&aes, session->recv_dkey);
-        for (int i = 0; i < 4; i++) {
+
+        esp_aes_init(&aes);
+        err = esp_aes_setkey(&aes, session->recv_dkey, 256);
+        for (int i = 0; !err && i < 4; i++) {
                 put_be32(blocks + i * 16 + 12, counter + i);
-                aes_encrypt(&aes, blocks + i * 16);
+                err = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, blocks + i * 16,
+                                        blocks + i * 16);
         }
+        esp_aes_free(&aes);
+
+        if (err)
+                return ESP_FAIL;
         for (uint32_t i = 0; i < len; i++)
                 frame->msg[i] ^= blocks[i];
         memset(frame->msg + len, 0, sizeof(frame->msg) - len);

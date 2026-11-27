@@ -6,13 +6,11 @@ idf_component_register(
         "canguard.c"
         "hkdf.c"
         "main.c"
-        "../../lib/aes/aes.c"
         "../../lib/blake2s/blake2s.c"
         "../../lib/monocypher/monocypher.c"
     INCLUDE_DIRS
         "."
         "../../include"
-        "../../lib/aes"
         "../../lib/blake2s"
         "../../lib/c25519/src"
         "../../lib/monocypher"
