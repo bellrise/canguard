@@ -5,14 +5,14 @@
 #include <aes.h>
 #include <blake2.h>
 #include <bootloader_random.h>
-#include <c25519.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include <esp_timer.h>
+#include <monocypher.h>
 #include <string.h>
 
 #define TAG           "CANguard"
-#define REPLY_TIMEOUT 1000
+#define REPLY_TIMEOUT 500
 
 #define BASE_ADDR(ADDR) ((ADDR) & ~0xf)
 
@@ -102,6 +102,7 @@ int canguard_send_on_port(struct canguard_interface *self, unsigned port,
         err = canfd_raw_send(self->program, &msg);
         if (!err)
                 self->info[port - 1].tx_frames++;
+
         return err;
 }
 
@@ -325,7 +326,7 @@ static int make_session_keys(struct canguard_interface *self,
         memcpy(nonce + 8, is_init ? remote_nonce : local_nonce, 8);
 
         /* X25519 key exchange. */
-        c25519_smult(ecdh_key, peer_pub, self->node.key);
+        crypto_x25519(ecdh_key, self->node.key, peer_pub);
 
         /* RFC 7748/6.1 specifies that we need to check if the resulting ECDH
            key is all zeroes, after an attack. */
@@ -345,12 +346,15 @@ static int make_session_keys(struct canguard_interface *self,
         hkdf_hmac_blake2s(con->send_dkey, 32, ecdh_key, 32, nonce, 16,
                           (uint8_t *) send_dkey_info,
                           strlen((char *) send_dkey_info));
+
         hkdf_hmac_blake2s(con->recv_dkey, 32, ecdh_key, 32, nonce, 16,
                           (uint8_t *) recv_dkey_info,
                           strlen((char *) recv_dkey_info));
+
         hkdf_hmac_blake2s(con->send_mkey, 32, ecdh_key, 32, nonce, 16,
                           (uint8_t *) send_mkey_info,
                           strlen((char *) send_mkey_info));
+
         hkdf_hmac_blake2s(con->recv_mkey, 32, ecdh_key, 32, nonce, 16,
                           (uint8_t *) recv_mkey_info,
                           strlen((char *) recv_mkey_info));
@@ -396,6 +400,7 @@ static int keyshare_on_port(struct canguard_interface *self, uint32_t peer,
                 if (!session)
                         return ESP_ERR_NOT_ALLOWED;
         }
+
         memset(&self->info[local_port - 1], 0, sizeof(self->info[0]));
         self->info[local_port - 1].peer_base = peer;
         memset(session, 0, sizeof(struct canguard_session));
@@ -689,8 +694,7 @@ int setup_canguard(struct canguard_interface *self, struct program *program,
         if (esp_key_end - esp_key_start != 32)
                 return ESP_ERR_INVALID_SIZE;
         memcpy(self->node.key, esp_key_start, 32);
-        c25519_prepare(self->node.key);
-        c25519_smult(self->node.pub, c25519_base_x, self->node.key);
+        crypto_x25519_public_key(self->node.pub, self->node.key);
         memcpy(self->node.name, "ESP32-C5", 8);
         self->node.addr = base_addr;
         self->program   = program;

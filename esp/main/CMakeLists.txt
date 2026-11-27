@@ -8,14 +8,14 @@ idf_component_register(
         "main.c"
         "../../lib/aes/aes.c"
         "../../lib/blake2s/blake2s.c"
-        "../../lib/c25519/src/c25519.c"
-        "../../lib/c25519/src/f25519.c"
+        "../../lib/monocypher/monocypher.c"
     INCLUDE_DIRS
         "."
         "../../include"
         "../../lib/aes"
         "../../lib/blake2s"
         "../../lib/c25519/src"
+        "../../lib/monocypher"
     EMBED_FILES
         "esp.key"
 )

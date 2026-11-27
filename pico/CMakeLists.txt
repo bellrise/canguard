@@ -18,10 +18,9 @@ add_executable(canguard
     ../esp/main/hkdf.c
     ../lib/aes/aes.c
     ../lib/blake2s/blake2s.c
-    ../lib/c25519/src/c25519.c
-    ../lib/c25519/src/f25519.c)
+    ../lib/monocypher/monocypher.c)
 target_include_directories(canguard PRIVATE
-    ../include ../lib/aes ../lib/blake2s ../lib/c25519/src)
+    ../include ../lib/aes ../lib/blake2s ../lib/c25519/src ../lib/monocypher)
 target_link_libraries(canguard pico_stdlib hardware_uart pico_rand)
 pico_enable_stdio_uart(canguard 0)
 pico_enable_stdio_usb(canguard 1)

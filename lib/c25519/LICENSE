@@ -1,8 +1,0 @@
-c25519 LICENSE
-==============
-
-This library is used for  the  CANguard  reference  implementation  project
-under public domain, as specified in the original readme  of  this  project
-from Daniel Beer. It has been modified to only include the required files.
-
-Source from: https://www.dlbeer.co.nz/oss/c25519.html

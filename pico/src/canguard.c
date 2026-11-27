@@ -4,11 +4,11 @@
 #include "cli.h"
 #include <aes.h>
 #include <blake2.h>
-#include <c25519.h>
+#include <monocypher.h>
 #include <stdio.h>
 #include <string.h>
 
-#define REPLY_TIMEOUT_US 2000000
+#define REPLY_TIMEOUT_US 500000
 #define SEND_GAP_US      100000
 
 /* One attempt: KEYSHARE -> confirmation -> ready for explicit sends.
@@ -103,8 +103,7 @@ void canguard_init(void)
         completed   = 0;
         last_result = "not started";
         canguard_random_bytes(private_key, sizeof(private_key));
-        c25519_prepare(private_key);
-        c25519_smult(public_key, c25519_base_x, private_key);
+        crypto_x25519_public_key(public_key, private_key);
 }
 
 int canguard_disconnect(unsigned port)
@@ -309,7 +308,7 @@ static int derive_keys(struct session *session, const uint8_t *remote,
         uint8_t mac_info[]  = "v=0; d=B; p=sign";
         int err;
 
-        c25519_smult(shared, remote + 32, private_key);
+        crypto_x25519(shared, private_key, remote + 32);
         for (int i = 0; i < 32; i++)
                 nonzero |= shared[i];
         if (!nonzero) {
