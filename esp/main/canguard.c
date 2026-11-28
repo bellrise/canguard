@@ -27,6 +27,12 @@ static void put_be32(uint8_t *out, uint32_t value)
                 out[i] = value >> (24 - i * 8);
 }
 
+static uint32_t get_be32(const uint8_t *in)
+{
+        return ((uint32_t) in[0] << 24) | ((uint32_t) in[1] << 16)
+             | ((uint32_t) in[2] << 8) | in[3];
+}
+
 int canguard_send(struct canguard_interface *self, struct can_frame *frame)
 {
         if (!frame || frame->len < 1 || frame->len > 60
@@ -175,7 +181,6 @@ static int decrypt_frame(struct canguard_interface *self,
         uint8_t nonce_counter[16];
         uint8_t stream_block[16];
         size_t offset;
-        uint8_t diff;
         uint32_t port;
         uint32_t counter;
         uint32_t len;
@@ -188,6 +193,7 @@ static int decrypt_frame(struct canguard_interface *self,
         port = frame->id - self->node.addr;
         if (self->slots[port - 1] != SLOT_LINK)
                 return ESP_ERR_INVALID_STATE;
+
         session = &self->sessions[port - 1];
         len     = frame->len - 4;
 
@@ -211,10 +217,7 @@ static int decrypt_frame(struct canguard_interface *self,
                               session->recv_mkey, 32);
                 if (err)
                         return ESP_FAIL;
-                diff = 0;
-                for (int i = 0; i < 4; i++)
-                        diff |= tag[i] ^ frame->msg[len + i];
-                if (!diff)
+                if (!memcmp(tag, frame->msg + len, sizeof(tag)))
                         break;
                 if (skipped == CANGUARD_SKIP_COUNTERS)
                         return ESP_ERR_INVALID_MAC;
@@ -225,19 +228,25 @@ static int decrypt_frame(struct canguard_interface *self,
         memset(stream_block, 0, sizeof(stream_block));
         offset = 0;
         put_be32(nonce_counter + 12, counter);
+
         esp_aes_init(&aes);
         err = esp_aes_setkey(&aes, session->recv_dkey, 256);
-        if (!err)
-                err = esp_aes_crypt_ctr(&aes, len, &offset, nonce_counter,
-                                        stream_block, frame->msg, frame->msg);
-        esp_aes_free(&aes);
+        if (err) {
+                esp_aes_free(&aes);
+                return ESP_FAIL;
+        }
+
+        err = esp_aes_crypt_ctr(&aes, len, &offset, nonce_counter, stream_block,
+                                frame->msg, frame->msg);
         if (err)
                 return ESP_FAIL;
+
         memset(frame->msg + len, 0, sizeof(frame->msg) - len);
         frame->len            = len;
         frame->id             = session->peer_addr;
         session->recv_counter = counter + 4;
         self->info[port - 1].rx_frames++;
+
         return 0;
 }
 
@@ -256,6 +265,7 @@ int canguard_recv_from(struct canguard_interface *self, struct can_frame *frame,
         if (err)
                 return err;
         *frame = msg;
+
         return 0;
 }
 
@@ -386,30 +396,22 @@ static void free_session(struct canguard_interface *self, uint32_t port)
         xQueueReset(self->program->canguard_recv_queue[port]);
 }
 
-static int keyshare_on_port(struct canguard_interface *self, uint32_t peer,
-                            int local_port)
+int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
 {
         struct canguard_session *session;
         struct canguard_keyshare *remote_ks;
         struct can_frame msg;
         uint8_t local_nonce[8];
+        int local_port;
         int remote_port;
         int err;
 
         if (!valid_base_addr(peer) || peer == self->node.addr)
                 return ESP_ERR_INVALID_ARG;
 
-        if (local_port) {
-                if (local_port < 1 || local_port > 15
-                    || self->slots[local_port - 1] != SLOT_FREE)
-                        return ESP_ERR_INVALID_STATE;
-                self->slots[local_port - 1] = SLOT_LINK;
-                session                     = &self->sessions[local_port - 1];
-        } else {
-                session = alloc_session(self, &local_port);
-                if (!session)
-                        return ESP_ERR_NOT_ALLOWED;
-        }
+        session = alloc_session(self, &local_port);
+        if (!session)
+                return ESP_ERR_NOT_ALLOWED;
 
         memset(&self->info[local_port - 1], 0, sizeof(self->info[0]));
         self->info[local_port - 1].peer_base = peer;
@@ -499,9 +501,14 @@ static int keyshare_on_port(struct canguard_interface *self, uint32_t peer,
         return 0;
 }
 
-int canguard_keyshare(struct canguard_interface *self, uint32_t peer)
+static int compute_linkstop_mac(uint8_t tag[4], uint32_t destination,
+                                const uint8_t payload[16],
+                                const uint8_t key[32])
 {
-        return keyshare_on_port(self, peer, 0);
+        uint8_t authenticated[20];
+        put_be32(authenticated, destination);
+        memcpy(authenticated + 4, payload, 16);
+        return blake2s(tag, 4, authenticated, sizeof(authenticated), key, 32);
 }
 
 int canguard_disconnect(struct canguard_interface *self, unsigned port)
@@ -511,25 +518,75 @@ int canguard_disconnect(struct canguard_interface *self, unsigned port)
         uint32_t peer;
         int err;
 
+        /* Release the local session only after successfully submitting
+           LINKSTOP. */
+
         if (!port || port > 15)
                 return ESP_ERR_INVALID_ARG;
         if (self->slots[port - 1] != SLOT_LINK
             || !self->info[port - 1].connected_since)
                 return ESP_ERR_INVALID_STATE;
+
         peer            = self->sessions[port - 1].peer_addr;
         stop.ver_port   = (CANGUARD_VER << 4) | (peer & 15);
         stop.frame_type = CANGUARD_LINKSTOP;
-        stop.addr       = self->node.addr;
-        stop.reason     = CANGUARD_END;
-        /* Match the existing protocol: LINKSTOP authentication is not
-         * implemented. */
-        frame.id        = BASE_ADDR(peer);
-        frame.len       = sizeof(stop);
+        put_be32((uint8_t *) &stop.addr, self->node.addr);
+        stop.reason = CANGUARD_END;
+        err = compute_linkstop_mac(stop.mac, BASE_ADDR(peer), (uint8_t *) &stop,
+                                   self->sessions[port - 1].send_mkey);
+        if (err)
+                return ESP_FAIL;
+        frame.id  = BASE_ADDR(peer);
+        frame.len = sizeof(stop);
         memcpy(frame.msg, &stop, sizeof(stop));
         err = canfd_raw_send(self->program, &frame);
         if (!err)
                 free_session(self, port);
+
         return err;
+}
+
+static int handle_linkstop(struct canguard_interface *self,
+                           const struct can_frame *msg)
+{
+        struct canguard_linkstop stop;
+        const struct canguard_session *session;
+        uint8_t tag[4];
+        uint32_t peer;
+        unsigned local_port;
+        int err;
+
+        /* Authenticate a received stop before releasing its local session. */
+
+        if (msg->len != sizeof(stop) || msg->id != self->node.addr)
+                return ESP_ERR_INVALID_RESPONSE;
+
+        memcpy(&stop, msg->msg, sizeof(stop));
+        peer       = get_be32(msg->msg + 4);
+        local_port = stop.ver_port & 0xf;
+
+        if (!local_port || !valid_base_addr(peer))
+                return ESP_ERR_INVALID_RESPONSE;
+        if (stop.flags)
+                return ESP_ERR_NOT_SUPPORTED;
+        if (self->slots[local_port - 1] != SLOT_LINK
+            || !self->info[local_port - 1].connected_since)
+                return ESP_ERR_INVALID_STATE;
+
+        session = &self->sessions[local_port - 1];
+
+        if (BASE_ADDR(session->peer_addr) != peer)
+                return ESP_ERR_INVALID_RESPONSE;
+
+        err = compute_linkstop_mac(tag, msg->id, msg->msg, session->recv_mkey);
+        if (err || memcmp(tag, stop.mac, sizeof(tag)))
+                return ESP_ERR_INVALID_MAC;
+
+        ESP_LOGI(TAG, "Peer 0x%x disconnected with reason %d", peer,
+                 stop.reason);
+        free_session(self, local_port);
+
+        return 0;
 }
 
 int canguard_reconnect(struct canguard_interface *self, unsigned port)
@@ -547,7 +604,8 @@ int canguard_reconnect(struct canguard_interface *self, unsigned port)
                 if (err)
                         return err;
         }
-        return keyshare_on_port(self, peer, port);
+
+        return canguard_keyshare(self, peer);
 }
 
 static int canguard_accept(struct canguard_interface *self,
@@ -623,38 +681,6 @@ static int canguard_accept(struct canguard_interface *self,
         return 0;
 }
 
-static int canguard_linkstop(struct canguard_interface *self,
-                             struct can_frame *msg)
-{
-        struct canguard_linkstop *ls;
-        int local_port;
-
-        ls         = (struct canguard_linkstop *) msg->msg;
-        local_port = ls->ver_port & 0xf;
-        if (!local_port || !valid_base_addr(ls->addr))
-                return ESP_ERR_INVALID_RESPONSE;
-        if (ls->flags)
-                return ESP_ERR_NOT_SUPPORTED;
-
-        if (self->slots[local_port - 1] == SLOT_FREE) {
-                ESP_LOGD(TAG, "Peer 0x%x tried to stop link on empty slot %d",
-                         ls->addr, local_port);
-                return 0;
-        }
-
-        if (BASE_ADDR(self->sessions[local_port - 1].peer_addr) != ls->addr)
-                return ESP_ERR_INVALID_RESPONSE;
-
-        ESP_LOGI(TAG, "Peer 0x%x disconnected because with reason %d", ls->addr,
-                 ls->reason);
-
-        /* TODO: validate MAC and return ESP_ERR_INVALID_MAC on failure. only
-           close session if MAC is good  */
-
-        free_session(self, local_port);
-        return 0;
-}
-
 static int canguard_ingest(struct canguard_interface *self,
                            struct can_frame *msg)
 {
@@ -674,7 +700,7 @@ static int canguard_ingest(struct canguard_interface *self,
         if (msg->msg[3] == CANGUARD_LINKSTOP) {
                 if (msg->len != sizeof(struct canguard_linkstop))
                         return ESP_ERR_INVALID_SIZE;
-                return canguard_linkstop(self, msg);
+                return handle_linkstop(self, msg);
         }
         return ESP_ERR_NOT_SUPPORTED;
 }
