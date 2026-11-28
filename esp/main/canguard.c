@@ -238,6 +238,7 @@ static int decrypt_frame(struct canguard_interface *self,
 
         err = esp_aes_crypt_ctr(&aes, len, &offset, nonce_counter, stream_block,
                                 frame->msg, frame->msg);
+        esp_aes_free(&aes);
         if (err)
                 return ESP_FAIL;
 
