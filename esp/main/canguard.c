@@ -53,7 +53,9 @@ int canguard_send_on_port(struct canguard_interface *self, unsigned port,
         struct canguard_session *session;
         struct can_frame msg;
         esp_aes_context aes;
-        uint8_t blocks[64];
+        uint8_t nonce_counter[16];
+        uint8_t stream_block[16];
+        size_t offset;
         uint8_t tag_data[72];
         uint32_t len;
         int err;
@@ -75,23 +77,18 @@ int canguard_send_on_port(struct canguard_interface *self, unsigned port,
         len     = msg.len - 4;
         memcpy(msg.msg, frame->msg, frame->len);
 
-        memset(blocks, 0, sizeof(blocks));
+        memset(nonce_counter, 0, sizeof(nonce_counter));
+        memset(stream_block, 0, sizeof(stream_block));
+        offset = 0;
+        put_be32(nonce_counter + 12, session->send_counter);
         esp_aes_init(&aes);
         err = esp_aes_setkey(&aes, session->send_dkey, 256);
-
-        for (int i = 0; !err && i < 4; i++) {
-                put_be32(blocks + i * 16 + 12, session->send_counter + i);
-                err = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, blocks + i * 16,
-                                        blocks + i * 16);
-        }
-
+        if (!err)
+                err = esp_aes_crypt_ctr(&aes, len, &offset, nonce_counter,
+                                        stream_block, msg.msg, msg.msg);
         esp_aes_free(&aes);
-
         if (err)
                 return ESP_FAIL;
-
-        for (uint32_t i = 0; i < len; i++)
-                msg.msg[i] ^= blocks[i];
 
         memset(tag_data, 0, sizeof(tag_data));
         put_be32(tag_data, msg.id);
@@ -175,7 +172,9 @@ static int decrypt_frame(struct canguard_interface *self,
         esp_aes_context aes;
         uint8_t tag_data[72];
         uint8_t tag[4];
-        uint8_t blocks[64];
+        uint8_t nonce_counter[16];
+        uint8_t stream_block[16];
+        size_t offset;
         uint8_t diff;
         uint32_t port;
         uint32_t counter;
@@ -222,21 +221,18 @@ static int decrypt_frame(struct canguard_interface *self,
                 counter += 4;
         }
 
-        memset(blocks, 0, sizeof(blocks));
-
+        memset(nonce_counter, 0, sizeof(nonce_counter));
+        memset(stream_block, 0, sizeof(stream_block));
+        offset = 0;
+        put_be32(nonce_counter + 12, counter);
         esp_aes_init(&aes);
         err = esp_aes_setkey(&aes, session->recv_dkey, 256);
-        for (int i = 0; !err && i < 4; i++) {
-                put_be32(blocks + i * 16 + 12, counter + i);
-                err = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, blocks + i * 16,
-                                        blocks + i * 16);
-        }
+        if (!err)
+                err = esp_aes_crypt_ctr(&aes, len, &offset, nonce_counter,
+                                        stream_block, frame->msg, frame->msg);
         esp_aes_free(&aes);
-
         if (err)
                 return ESP_FAIL;
-        for (uint32_t i = 0; i < len; i++)
-                frame->msg[i] ^= blocks[i];
         memset(frame->msg + len, 0, sizeof(frame->msg) - len);
         frame->len            = len;
         frame->id             = session->peer_addr;
